@@ -100,6 +100,7 @@ impl FighterArt {
     }
 
     pub(super) fn cutin(&self, name: &str) -> Option<&Texture2D> {
+        let name = if name == "Your Mirror" { "Aichi" } else { name };
         let name = name.to_lowercase();
         self.standing
             .iter()
@@ -111,6 +112,7 @@ impl FighterArt {
     }
 
     pub(super) fn portrait(&self, name: &str) -> Option<&Texture2D> {
+        let name = if name == "Your Mirror" { "Aichi" } else { name };
         let name = name.to_lowercase();
         self.portraits
             .iter()

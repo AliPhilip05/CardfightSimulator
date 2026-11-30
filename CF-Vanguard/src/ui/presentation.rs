@@ -1,6 +1,6 @@
 //! The shared opening, title, menu and loading presentation.
 
-use super::embedded_texture;
+use super::{deck_workshop::clipped_text, embedded_texture};
 use macroquad::prelude::*;
 
 const BLUE: Color = Color::from_rgba(101, 218, 255, 255);
@@ -154,18 +154,11 @@ impl PresentationArt {
         let w = screen_width();
         let h = screen_height();
         let s = self.scale();
-        let size = vec2(w * 0.40, w * 0.40 * self.logo.height() / self.logo.width());
-        let origin = vec2(w * 0.545, h * 0.10);
-        draw_texture_ex(
-            &self.logo,
-            origin.x + 3.0 * s,
-            origin.y + 5.0 * s,
-            Color::new(0.0, 0.0, 0.0, 0.55),
-            DrawTextureParams {
-                dest_size: Some(size),
-                ..Default::default()
-            },
-        );
+        // Never enlarge the source bitmap, including on Retina framebuffers.
+        let dpi = screen_dpi_scale().max(1.0);
+        let width = ((w * 0.40 * dpi).min(self.logo.width()).floor()) / dpi;
+        let size = vec2(width, width * self.logo.height() / self.logo.width());
+        let origin = vec2((w * 0.745 - size.x * 0.5).round(), (h * 0.23).round());
         draw_texture_ex(
             &self.logo,
             origin.x,
@@ -178,9 +171,16 @@ impl PresentationArt {
         );
         let bottom = origin.y + size.y;
         self.centered(
+            "LIMIT BREAK / BREAK RIDE",
+            w * 0.745,
+            bottom + 34.0 * s,
+            25.0 * s,
+            GOLD,
+        );
+        self.centered(
             "STAND UP, VANGUARD!",
             w * 0.745,
-            bottom + 29.0 * s,
+            bottom + 65.0 * s,
             18.0 * s,
             BLUE,
         );
@@ -205,7 +205,7 @@ impl PresentationArt {
     }
 
     pub fn menu_button(&self, label: &str, detail: &str, index: usize) -> bool {
-        let s = self.scale();
+        let s = self.scale().min(screen_height() * 0.38 / 290.0);
         let rect = Rect::new(
             screen_width() * 0.565,
             screen_height() * 0.54 + index as f32 * 76.0 * s,
@@ -243,11 +243,12 @@ impl PresentationArt {
             25.0 * s,
             WHITE_INK,
         );
-        self.text(
+        clipped_text(
             detail,
             rect.x + 40.0 * s,
             rect.y + 47.0 * s,
-            14.0 * s,
+            rect.w - 52.0 * s,
+            (14.0 * s).max(10.0),
             Color::from_rgba(150, 189, 218, 255),
         );
         hovered && is_mouse_button_pressed(MouseButton::Left)

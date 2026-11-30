@@ -1,24 +1,37 @@
 //! Desktop UI. Screens and input stay separate from match rendering and drawing helpers.
 
+mod abilities;
+mod ability_cards;
 mod art;
 mod board;
+mod card_inspector;
 mod cards;
 mod check_animation;
 mod deck_workshop;
 mod drawing;
 mod fighters;
+mod match_decks;
 mod match_flow;
 mod match_hud;
 mod match_setup;
 mod motion;
+mod phase_transition;
 mod presentation;
+mod trigger_prompt;
 
+use crate::game::card::Card;
+use crate::game::deck::restore_profile_deck;
+use crate::game::effects::EffectCatalog;
 use crate::game::engine::{
-    AttackUnit, BattleStep, MatchGame, Phase, RpsChoice, SetupStage, TriggerPart,
+    AbilityStep, AbilityTarget, AttackUnit, BattleStep, MatchGame, Phase, RpsChoice, SetupStage,
+    TriggerOutcome, TriggerPart,
 };
+use crate::game::profile::{DeckSnapshot, PlayStyle, PlayerProfile};
 use crate::story::{SchoolRoute, CHAPTERS};
+use abilities::AbilityMenu;
 use art::{normalize_card_name, CardArt};
 use board::{draw_battlefield, BattlefieldHighlights, BattlefieldLayout, TabletopArt};
+use card_inspector::CardInspector;
 use cards::{draw_guard_card, draw_player_hand, HandLayout};
 use check_animation::CheckAnimation;
 use deck_workshop::{DeckWorkshop, WorkshopAction};
@@ -28,6 +41,7 @@ use drawing::{
 };
 use fighters::FighterArt;
 use macroquad::prelude::*;
+use match_decks::{DeckPickAction, MatchDeckPicker, SelectedDeck};
 use match_flow::MatchPrompt;
 use match_hud::{
     draw_action_panel, draw_battle_log, draw_decision_banner, draw_match_hud, draw_match_shell,
@@ -36,15 +50,52 @@ use match_hud::{
 use presentation::PresentationArt;
 use std::collections::HashMap;
 
+const TRIGGER_RESULT_SECONDS: f64 = 0.85;
+use std::sync::Arc;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Screen {
     Title,
     Loading,
     Menu,
     RouteSelect,
+    DeckSelect,
     Match,
     Library,
     Result,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FightMode {
+    Story,
+    Quick,
+    Mirror,
+}
+
+impl FightMode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Story => "STORY",
+            Self::Quick => "QUICK FIGHT",
+            Self::Mirror => "MIRROR FIGHT",
+        }
+    }
+}
+
+struct MirrorDeck {
+    name: String,
+    clan: String,
+    cards: Vec<Card>,
+}
+
+struct MirrorOpponent {
+    deck: Option<MirrorDeck>,
+    style: PlayStyle,
+}
+
+enum MatchRecording {
+    AwaitingPlay(DeckSnapshot),
+    InProgress(u64),
 }
 
 #[derive(Clone, Copy)]
@@ -79,8 +130,26 @@ enum MatchAction {
     },
     Resolve,
     EndTurn,
-    LimitBreak,
-    Restand,
+    Abilities,
+    ViewPendingAbility,
+    InspectUnit {
+        source: AttackUnit,
+        ability_index: usize,
+    },
+    AcceptAbility,
+    DeclineAbility,
+    ActivateAbility {
+        source: AttackUnit,
+        index: usize,
+    },
+    ChooseAbilityCard {
+        index: usize,
+    },
+    InspectAbilityCard {
+        index: usize,
+    },
+    SkipAbilitySearch,
+    FinishAbilitySelection,
     Result,
 }
 
@@ -90,10 +159,11 @@ pub struct App {
     loading_stage: u8,
     loading_started: f64,
     route: SchoolRoute,
-    story_mode: bool,
+    fight_mode: FightMode,
     chapter_index: usize,
     match_game: Option<MatchGame>,
     selected_hand_card: Option<usize>,
+    selected_rear_card: Option<usize>,
     hand_page: usize,
     mulligan_selection: Vec<usize>,
     attack_selection: Option<AttackSelection>,
@@ -104,10 +174,23 @@ pub struct App {
     fighters: FighterArt,
     power_display: PowerDisplay,
     check_animation: CheckAnimation,
+    phase_transition: phase_transition::PhaseTransition,
     card_records: Vec<serde_json::Value>,
     card_art: CardArt,
     show_battle_log: bool,
     deck_workshop: DeckWorkshop,
+    deck_picker: MatchDeckPicker,
+    pending_deck: Option<SelectedDeck>,
+    mirror_opponent: Option<MirrorOpponent>,
+    player_profile: Option<PlayerProfile>,
+    history_issue: bool,
+    match_recording: Option<MatchRecording>,
+    library_return: Screen,
+    effect_catalog: Arc<EffectCatalog>,
+    effect_issue: bool,
+    ability_menu: AbilityMenu,
+    inspector: CardInspector,
+    ability_card_page: usize,
 }
 
 impl App {
@@ -122,16 +205,31 @@ impl App {
         let card_records = database["cards"].as_array().cloned().unwrap_or_default();
         presentation.loading(0.35, "INITIALIZING THE FIGHT FIELD");
         next_frame().await;
+        let player_profile = match PlayerProfile::load() {
+            Ok(profile) => Some(profile),
+            Err(error) => {
+                eprintln!("Cannot load match history: {error}");
+                None
+            }
+        };
+        let (effect_catalog, effect_issue) = match EffectCatalog::load_runtime() {
+            Ok(catalog) => (Arc::new(catalog), false),
+            Err(error) => {
+                eprintln!("Card effects disabled: {error}");
+                (Arc::new(EffectCatalog::default()), true)
+            }
+        };
         let app = Self {
             screen: Screen::Title,
             presentation,
             loading_stage: 0,
             loading_started: 0.0,
             route: SchoolRoute::Miyaji,
-            story_mode: false,
+            fight_mode: FightMode::Quick,
             chapter_index: 0,
             match_game: None,
             selected_hand_card: None,
+            selected_rear_card: None,
             hand_page: 0,
             mulligan_selection: Vec::new(),
             attack_selection: None,
@@ -144,12 +242,39 @@ impl App {
                     "../assets/tabletop/aichi-sleeve.png"
                 )),
                 kai_sleeve: embedded_texture(include_bytes!("../assets/tabletop/kai-sleeve.png")),
+                critical_icon: {
+                    let mut image = Image::from_file_with_format(
+                        include_bytes!("../assets/tabletop/critical-icon.png"),
+                        Some(ImageFormat::Png),
+                    )
+                    .expect("critical icon must be a valid PNG");
+                    // Preserve the downloaded alpha mask and tint the symbol at draw time.
+                    for pixel in image.bytes.chunks_exact_mut(4) {
+                        pixel[..3].fill(255);
+                    }
+                    let texture = Texture2D::from_image(&image);
+                    texture.set_filter(FilterMode::Linear);
+                    texture
+                },
             },
             fighters: FighterArt::new(),
             power_display: PowerDisplay::default(),
             check_animation: CheckAnimation::default(),
+            phase_transition: phase_transition::PhaseTransition::default(),
             card_art: CardArt::new(&card_records),
             deck_workshop: DeckWorkshop::new(&card_records),
+            deck_picker: MatchDeckPicker::default(),
+            pending_deck: None,
+            mirror_opponent: None,
+            history_issue: player_profile.is_none(),
+            player_profile,
+            match_recording: None,
+            library_return: Screen::Menu,
+            effect_catalog,
+            effect_issue,
+            ability_menu: AbilityMenu::default(),
+            inspector: CardInspector::default(),
+            ability_card_page: 0,
             card_records,
             show_battle_log: false,
         };
@@ -176,10 +301,12 @@ impl App {
             Screen::Loading => self.draw_match_loading(),
             Screen::Menu => self.draw_menu(),
             Screen::RouteSelect => self.draw_routes(),
+            Screen::DeckSelect => self.draw_deck_selection(),
             Screen::Match => self.draw_match(),
             Screen::Library => self.draw_library(),
             Screen::Result => self.draw_result(),
         }
+        self.flush_match_history();
     }
 
     fn draw_menu(&mut self) {
@@ -190,7 +317,7 @@ impl App {
             "Follow the road from Card Capital to the final fight",
             0,
         ) {
-            self.story_mode = true;
+            self.fight_mode = FightMode::Story;
             self.screen = Screen::RouteSelect;
         }
         if self.presentation.menu_button(
@@ -198,16 +325,62 @@ impl App {
             "Stand up your Vanguard and challenge the CPU",
             1,
         ) {
-            self.story_mode = false;
+            self.fight_mode = FightMode::Quick;
             self.chapter_index = 0;
+            self.start_match();
+        }
+        let learned_count = self
+            .player_profile
+            .as_ref()
+            .map_or(0, |profile| profile.match_counts().total);
+        let mirror_caption = match learned_count {
+            0 => "Face an AI that learns how you play".into(),
+            1 => "Face an AI trained on 1 recorded fight".into(),
+            count => format!("Face an AI trained on {count} recorded fights"),
+        };
+        if self
+            .presentation
+            .menu_button("MIRROR FIGHT", &mirror_caption, 2)
+        {
+            self.fight_mode = FightMode::Mirror;
+            self.chapter_index = 0;
+            self.mirror_opponent = self.player_profile.as_ref().map(|profile| MirrorOpponent {
+                deck: profile.preferred_decks().into_iter().find_map(|deck| {
+                    Some(MirrorDeck {
+                        name: deck.name.clone(),
+                        clan: deck.clan.clone(),
+                        cards: restore_profile_deck(deck)?,
+                    })
+                }),
+                style: profile.style(),
+            });
             self.start_match();
         }
         if self.presentation.menu_button(
             "DECK BUILDER",
             "Explore cards, build your deck, and take it into Quick Fight",
-            2,
+            3,
         ) {
+            self.library_return = Screen::Menu;
             self.screen = Screen::Library;
+        }
+        if self.effect_issue {
+            self.presentation.text(
+                "Card effects disabled: invalid definition file. See the console for details.",
+                screen_width() * 0.565,
+                screen_height() * 0.918,
+                13.0 * self.presentation.scale(),
+                GOLD,
+            );
+        }
+        if self.history_issue {
+            self.presentation.text(
+                "Match history could not be saved or loaded.",
+                screen_width() * 0.565,
+                screen_height() * 0.946,
+                14.0 * self.presentation.scale(),
+                GOLD,
+            );
         }
         if is_key_pressed(KeyCode::Escape) {
             self.screen = Screen::Title;
@@ -223,27 +396,36 @@ impl App {
         self.presentation.loading(progress, caption);
         if is_key_pressed(KeyCode::Escape) {
             self.match_game = None;
+            self.pending_deck = None;
+            self.match_recording = None;
             self.screen = Screen::Menu;
             return;
         }
         match self.loading_stage {
             0 => {
-                let mut chapter = CHAPTERS[self.chapter_index];
-                if self.chapter_index == 4 {
-                    let (rival, clan, boss) = self.route.rival();
-                    chapter.rival = rival;
-                    chapter.rival_clan = clan;
-                    chapter.rival_boss = boss;
-                }
-                self.match_game = Some(if !self.story_mode {
-                    if let Some(deck) = self.deck_workshop.quick_fight_deck(&self.card_records) {
-                        MatchGame::with_player_deck(chapter, deck)
-                    } else {
-                        MatchGame::new(chapter)
-                    }
+                let chapter = self.match_chapter();
+                let Some(deck) = self.pending_deck.take() else {
+                    self.start_match();
+                    return;
+                };
+                self.match_recording = DeckSnapshot::new(deck.name, deck.custom, &deck.cards)
+                    .map(MatchRecording::AwaitingPlay);
+                self.match_game = Some(if self.fight_mode == FightMode::Mirror {
+                    let (opponent_deck, style) = self
+                        .mirror_opponent
+                        .take()
+                        .map_or((None, PlayStyle::default()), |opponent| {
+                            (opponent.deck.map(|deck| deck.cards), opponent.style)
+                        });
+                    let opponent_deck = opponent_deck.unwrap_or_else(|| deck.cards.clone());
+                    MatchGame::with_mirror(chapter, deck.cards, opponent_deck, style)
                 } else {
-                    MatchGame::new(chapter)
+                    MatchGame::with_player_deck(chapter, deck.cards)
                 });
+                self.match_game
+                    .as_mut()
+                    .unwrap()
+                    .set_effect_catalog(self.effect_catalog.clone());
                 self.loading_stage = 1;
             }
             1 => {
@@ -259,6 +441,47 @@ impl App {
                     self.screen = Screen::Match;
                 }
             }
+        }
+    }
+
+    fn flush_match_history(&mut self) {
+        let Some(game) = self.match_game.as_mut() else {
+            return;
+        };
+        let choices = game.take_player_choices();
+        let (Some(profile), Some(recording)) =
+            (self.player_profile.as_mut(), self.match_recording.take())
+        else {
+            return;
+        };
+        let (id, mut changed) = match recording {
+            MatchRecording::AwaitingPlay(deck) => {
+                if game.rps_result.is_none() && choices.is_empty() && game.winner.is_none() {
+                    self.match_recording = Some(MatchRecording::AwaitingPlay(deck));
+                    return;
+                }
+                (profile.begin_match(deck, &game.cpu.name), true)
+            }
+            MatchRecording::InProgress(id) => (id, false),
+        };
+        for choice in choices {
+            changed |= profile.record(id, choice);
+        }
+        if let Some(won) = game.winner {
+            changed |= profile.finish(id, won);
+        } else {
+            self.match_recording = Some(MatchRecording::InProgress(id));
+        }
+        if changed {
+            self.history_issue = match profile.save() {
+                Ok(()) => false,
+                Err(error) => {
+                    if !self.history_issue {
+                        eprintln!("Cannot save match history: {error}");
+                    }
+                    true
+                }
+            };
         }
     }
 
@@ -307,7 +530,16 @@ impl App {
     }
 
     fn draw_match(&mut self) {
+        if let Some(game) = self.match_game.as_ref() {
+            if self.phase_transition.observe(game, get_time()) {
+                self.cpu_continue_at =
+                    self.cpu_continue_at.max(get_time()) + phase_transition::PHASE_BANNER_SECONDS;
+            }
+        }
         let check_busy = self.check_animation.active(get_time());
+        let paused = self.inspector.open
+            || self.ability_menu.open
+            || self.phase_transition.active(get_time());
         if self
             .match_game
             .as_ref()
@@ -325,6 +557,7 @@ impl App {
         }
         if let Some(game) = self.match_game.as_mut() {
             if matches!(game.phase, Phase::Stand | Phase::Draw)
+                && !paused
                 && get_time() >= self.cpu_continue_at
             {
                 game.advance_player_turn();
@@ -333,7 +566,9 @@ impl App {
         }
         if let Some(game) = self.match_game.as_mut() {
             if game.phase == Phase::Cpu
+                && !paused
                 && game.pending_attack.is_none()
+                && game.pending_ability.is_none()
                 && !check_busy
                 && get_time() >= self.cpu_continue_at
             {
@@ -342,18 +577,28 @@ impl App {
             }
         }
         if let Some(game) = self.match_game.as_mut() {
-            if game
-                .pending_attack
-                .as_ref()
-                .is_some_and(|a| a.step != BattleStep::Guard && a.decision.is_none())
+            if !paused
+                && game
+                    .pending_attack
+                    .as_ref()
+                    .is_some_and(|a| a.step != BattleStep::Guard && a.decision.is_none())
                 && !check_busy
                 && get_time() >= self.cpu_continue_at
             {
                 game.resolve_pending_attack();
-                self.cpu_continue_at = get_time() + 0.55;
+                self.cpu_continue_at = get_time()
+                    + if game.trigger_result.is_some() {
+                        TRIGGER_RESULT_SECONDS
+                    } else {
+                        0.55
+                    };
             }
         }
         if let Some(game) = self.match_game.as_ref() {
+            if self.phase_transition.observe(game, get_time()) {
+                self.cpu_continue_at =
+                    self.cpu_continue_at.max(get_time()) + phase_transition::PHASE_BANNER_SECONDS;
+            }
             self.check_animation
                 .observe(game.check_reveal.as_ref(), get_time());
         }
@@ -391,6 +636,8 @@ impl App {
             .pending_attack
             .as_ref()
             .map_or(&[][..], |attack| attack.guardians.as_slice());
+        let trigger_progress = (1.0 - (self.cpu_continue_at - get_time()) / TRIGGER_RESULT_SECONDS)
+            .clamp(0.0, 1.0) as f32;
 
         draw_match_shell(&layout);
         let prompt = MatchPrompt::new(
@@ -398,6 +645,7 @@ impl App {
             self.attack_selection,
             self.selected_hand_card,
             self.guard_selection,
+            self.selected_rear_card,
         );
         draw_battlefield(
             game,
@@ -410,6 +658,7 @@ impl App {
                 game.phase == Phase::Cpu,
                 ((1.5 - (self.cpu_continue_at - get_time()) - 0.35) / 0.7).clamp(0.0, 1.0) as f32,
             )),
+            trigger_progress,
         );
         draw_match_hud(
             game,
@@ -419,7 +668,34 @@ impl App {
         );
         draw_phase_track(game, layout.phases);
 
-        draw_decision_banner(&prompt, layout.decision);
+        let mut hovered = card_inspector::card_at(game, &battlefield, &hand, mouse);
+        if game.trigger_decision().is_none() && game.trigger_result.is_none() {
+            let side_panel = Rect::new(
+                layout.actions.x,
+                96.0,
+                layout.actions.w,
+                (layout.actions.y - 108.0).max(110.0),
+            );
+            draw_decision_banner(
+                &prompt,
+                if game.pending_ability.is_some() {
+                    side_panel
+                } else {
+                    layout.decision
+                },
+            );
+            if !self.inspector.open {
+                if let Some((card, _)) = &hovered {
+                    self.inspector.hovered = Some(card.clone());
+                }
+            }
+            if game.pending_ability.is_none() && game.pending_attack.is_none() && !draw_phase {
+                self.inspector.preview(&self.card_art, side_panel);
+                if let Some(card) = self.inspector.preview_at(side_panel, mouse) {
+                    hovered = Some((card, None));
+                }
+            }
+        }
         self.power_display.draw(prompt.combat, layout.power);
         let selected_hand = match self.guard_selection {
             Some(GuardSelection::Hand(index)) => Some(index),
@@ -442,6 +718,10 @@ impl App {
                 draw_progress,
             );
         }
+        if self.phase_transition.active(get_time()) {
+            self.phase_transition.draw(get_time());
+            return;
+        }
         if self.check_animation.active(get_time()) {
             self.check_animation.draw(
                 game,
@@ -456,6 +736,45 @@ impl App {
             }
             return;
         }
+        if self.inspector.open {
+            let action = self
+                .inspector
+                .draw(game, &self.card_records, &self.card_art);
+            if !self.inspector.open {
+                self.cpu_continue_at += self.inspector.paused_for();
+            }
+            if let Some(action) = action {
+                self.apply_match_action(action);
+            }
+            return;
+        }
+        if game.pending_ability.as_ref().is_some_and(|p| !p.cpu)
+            && !game.ability_visible_cards().is_empty()
+        {
+            if let Some(action) =
+                ability_cards::draw(game, &self.card_art, &mut self.ability_card_page)
+            {
+                self.apply_match_action(action);
+            }
+            return;
+        }
+        self.ability_card_page = 0;
+        if card_inspector::detail_requested() && !self.ability_menu.open {
+            if let Some((card, source)) = hovered.filter(|_| !layout.blocks_field_input(mouse)) {
+                self.inspector.show(card, source, 0);
+                return;
+            }
+        }
+        if self.ability_menu.open {
+            let action = self.ability_menu.draw(game, &self.card_art);
+            if !self.ability_menu.open {
+                self.cpu_continue_at += self.ability_menu.paused_for();
+            }
+            if let Some(action) = action {
+                self.apply_match_action(action);
+            }
+            return;
+        }
         let new_page = hand.draw_page_controls(game.phase != Phase::Draw);
         let action = draw_action_panel(
             game,
@@ -464,6 +783,7 @@ impl App {
             self.show_battle_log,
             self.attack_selection.is_some(),
         );
+        trigger_prompt::draw_trigger_prompt(game, &layout);
         if let Some(GuardSelection::Hand(index)) = self.guard_selection {
             if self.is_dragging_guard(mouse)
                 && is_mouse_button_down(MouseButton::Left)
@@ -491,6 +811,7 @@ impl App {
         if let Some(page) = new_page {
             self.hand_page = page;
             self.selected_hand_card = None;
+            self.selected_rear_card = None;
             self.guard_selection = None;
             self.guard_press = None;
         } else if let Some(action) = action {
@@ -502,12 +823,42 @@ impl App {
 
     fn battlefield_highlights(&self, game: &MatchGame) -> BattlefieldHighlights {
         let mut highlights = BattlefieldHighlights::default();
+        if let Some(pending) = &game.pending_ability {
+            if pending.soul_index.is_none() {
+                mark_field_unit(&mut highlights, pending.source, pending.cpu, GOLD);
+            }
+            for target in game.ability_targets() {
+                mark_field_unit(
+                    &mut highlights,
+                    target.unit,
+                    target.cpu,
+                    if target.cpu { RED } else { GOLD },
+                );
+            }
+            return highlights;
+        }
         if let Some((part, _)) = game.trigger_decision() {
             if part == TriggerPart::Heal {
                 highlights.player_damage = true;
             }
             for target in game.trigger_targets() {
-                mark_field_unit(&mut highlights, target, false, GOLD);
+                mark_field_unit(
+                    &mut highlights,
+                    target,
+                    false,
+                    trigger_prompt::trigger_accent(part),
+                );
+            }
+            return highlights;
+        }
+        if let Some(result) = game.trigger_result {
+            if let TriggerOutcome::Unit { target, .. } = result.outcome {
+                mark_field_unit(
+                    &mut highlights,
+                    target,
+                    result.cpu,
+                    trigger_prompt::trigger_accent(result.part),
+                );
             }
             return highlights;
         }
@@ -547,6 +898,22 @@ impl App {
                     highlights.player_rear[slot] = Some(if unit.is_none() { CYAN } else { GOLD });
                 }
             }
+            (Phase::Call, _) => {
+                if let Some(from) = self.selected_rear_card {
+                    highlights.player_rear[from] = Some(GOLD);
+                    for to in 0..5 {
+                        if game.can_move_rear(from, to) {
+                            highlights.player_rear[to] = Some(CYAN);
+                        }
+                    }
+                } else {
+                    for from in 0..5 {
+                        if (0..5).any(|to| game.can_move_rear(from, to)) {
+                            highlights.player_rear[from] = Some(CYAN);
+                        }
+                    }
+                }
+            }
             (Phase::Battle, None) => {
                 for attacker in AttackUnit::FRONT_ROW {
                     if game.can_attack(attacker) {
@@ -580,8 +947,52 @@ impl App {
 
     fn apply_match_action(&mut self, action: MatchAction) {
         match action {
+            MatchAction::InspectAbilityCard { index } => {
+                if let Some(game) = &self.match_game {
+                    if game.ability_visible_cards().contains(&index) {
+                        self.inspector.show(
+                            game.ability_choice_card(index).unwrap().clone(),
+                            None,
+                            0,
+                        );
+                    }
+                }
+                return;
+            }
             MatchAction::ToggleLog => {
                 self.show_battle_log = !self.show_battle_log;
+                return;
+            }
+            MatchAction::ViewPendingAbility => {
+                if let Some(game) = &self.match_game {
+                    if let Some(p) = &game.pending_ability {
+                        self.inspector.show(
+                            p.source_card.clone(),
+                            (!p.cpu && p.soul_index.is_none()).then_some(p.source),
+                            0,
+                        );
+                    }
+                }
+                return;
+            }
+            MatchAction::InspectUnit {
+                source,
+                ability_index,
+            } => {
+                if let Some(unit) = self
+                    .match_game
+                    .as_ref()
+                    .and_then(|g| source.unit(&g.player))
+                {
+                    self.inspector
+                        .show(unit.card.clone(), Some(source), ability_index);
+                }
+                return;
+            }
+            MatchAction::Abilities => {
+                self.ability_menu.show();
+                self.selected_hand_card = None;
+                self.selected_rear_card = None;
                 return;
             }
             MatchAction::Menu => {
@@ -595,6 +1006,7 @@ impl App {
             return;
         };
         self.selected_hand_card = None;
+        self.selected_rear_card = None;
         self.attack_selection = None;
         self.guard_selection = None;
         self.guard_press = None;
@@ -602,7 +1014,12 @@ impl App {
             MatchAction::SkipRide => game.skip_ride(),
             MatchAction::Battle => game.begin_battle(),
             MatchAction::CancelSelection => {}
-            MatchAction::ToggleLog | MatchAction::Menu => unreachable!(),
+            MatchAction::ToggleLog
+            | MatchAction::Menu
+            | MatchAction::Abilities
+            | MatchAction::InspectUnit { .. }
+            | MatchAction::InspectAbilityCard { .. }
+            | MatchAction::ViewPendingAbility => unreachable!(),
             MatchAction::Declare {
                 attacker,
                 target,
@@ -618,8 +1035,24 @@ impl App {
                 game.end_turn();
                 self.cpu_continue_at = get_time() + phase_delay(game);
             }
-            MatchAction::LimitBreak => game.use_limit_break(),
-            MatchAction::Restand => game.use_restand(),
+            MatchAction::AcceptAbility => {
+                game.accept_ability();
+            }
+            MatchAction::DeclineAbility => {
+                game.decline_ability();
+            }
+            MatchAction::ActivateAbility { source, index } => {
+                game.activate_ability(source, index);
+            }
+            MatchAction::ChooseAbilityCard { index } => {
+                game.choose_ability_card(index);
+            }
+            MatchAction::SkipAbilitySearch => {
+                game.skip_ability_search();
+            }
+            MatchAction::FinishAbilitySelection => {
+                game.finish_ability_selection();
+            }
             MatchAction::Result => self.screen = Screen::Result,
         }
     }
@@ -633,6 +1066,34 @@ impl App {
         let Some(game) = self.match_game.as_mut() else {
             return;
         };
+        if game.pending_ability.is_some() {
+            if is_key_pressed(KeyCode::Escape) {
+                game.decline_ability();
+                return;
+            }
+            if is_mouse_button_pressed(MouseButton::Left) {
+                if game
+                    .pending_ability
+                    .as_ref()
+                    .is_some_and(|p| p.step == AbilityStep::CounterBlast)
+                {
+                    if let Some(index) =
+                        battlefield.damage_at(mouse, game.player.damage.len(), false)
+                    {
+                        game.pay_ability_damage(index);
+                    }
+                } else {
+                    for cpu in [false, true] {
+                        if let Some(unit) = field_unit_at(battlefield, mouse, cpu) {
+                            if game.choose_ability_target(AbilityTarget { cpu, unit }) {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
         if is_key_pressed(KeyCode::Escape) {
             if self.show_battle_log {
                 self.show_battle_log = false;
@@ -641,7 +1102,8 @@ impl App {
             self.guard_press = None;
             let selecting = self.attack_selection.take().is_some()
                 | self.guard_selection.take().is_some()
-                | self.selected_hand_card.take().is_some();
+                | self.selected_hand_card.take().is_some()
+                | self.selected_rear_card.take().is_some();
             if !selecting {
                 self.screen = Screen::Menu;
             }
@@ -659,9 +1121,12 @@ impl App {
                         .is_some_and(|unit| game.choose_trigger_unit(unit))
                 };
                 if changed {
-                    self.cpu_continue_at = get_time() + 0.55;
+                    self.cpu_continue_at = get_time() + TRIGGER_RESULT_SECONDS;
                 }
             }
+            return;
+        }
+        if game.trigger_result.is_some() {
             return;
         }
         if is_mouse_button_pressed(MouseButton::Left) {
@@ -728,10 +1193,20 @@ impl App {
             }
             Phase::Call => {
                 if let Some(index) = hand.card_at(mouse) {
+                    self.selected_rear_card = None;
                     self.selected_hand_card = game.call_options().contains(&index).then_some(index);
                 } else if let Some(slot) = battlefield.rear_at(mouse, false) {
                     if let Some(index) = self.selected_hand_card.take() {
+                        self.selected_rear_card = None;
                         game.call(index, slot);
+                    } else if let Some(from) = self.selected_rear_card {
+                        if from == slot || game.move_rear(from, slot) {
+                            self.selected_rear_card = None;
+                        } else if (0..5).any(|to| game.can_move_rear(slot, to)) {
+                            self.selected_rear_card = Some(slot);
+                        }
+                    } else if (0..5).any(|to| game.can_move_rear(slot, to)) {
+                        self.selected_rear_card = Some(slot);
                     }
                 }
             }
@@ -840,26 +1315,31 @@ impl App {
             18.0,
             MUTED,
         );
-        draw_centered(
-            game.chapter.synopsis,
-            90.0,
-            116.0,
-            screen_width() - 180.0,
-            16.0,
-            MUTED,
-        );
-        if game.winner == Some(true) {
+        if self.fight_mode != FightMode::Mirror {
             draw_centered(
-                game.chapter.reward,
-                50.0,
-                520.0,
-                screen_width() - 100.0,
+                game.chapter.synopsis,
+                90.0,
+                116.0,
+                screen_width() - 180.0,
                 16.0,
-                GOLD,
+                MUTED,
             );
+            if game.winner == Some(true) {
+                draw_centered(
+                    game.chapter.reward,
+                    50.0,
+                    520.0,
+                    screen_width() - 100.0,
+                    16.0,
+                    GOLD,
+                );
+            }
         }
 
-        if game.winner == Some(true) && self.story_mode && self.chapter_index + 1 < CHAPTERS.len() {
+        if game.winner == Some(true)
+            && self.fight_mode == FightMode::Story
+            && self.chapter_index + 1 < CHAPTERS.len()
+        {
             if button("NEXT CHAPTER", center - 140.0, 560.0, 280.0, 64.0, GOLD) {
                 self.chapter_index += 1;
                 self.start_match();
@@ -875,23 +1355,116 @@ impl App {
             .draw(&self.card_records, &mut self.card_art)
         {
             WorkshopAction::None => {}
-            WorkshopAction::Menu => self.screen = Screen::Menu,
+            WorkshopAction::Menu => {
+                if self.library_return == Screen::DeckSelect {
+                    self.deck_picker =
+                        MatchDeckPicker::new(!self.deck_workshop.saved_decks().is_empty());
+                }
+                self.screen = self.library_return;
+            }
             WorkshopAction::Fight => {
-                self.story_mode = false;
-                self.chapter_index = 0;
+                if self.library_return != Screen::DeckSelect {
+                    self.fight_mode = FightMode::Quick;
+                    self.chapter_index = 0;
+                }
                 self.start_match();
             }
         }
     }
 
+    fn draw_deck_selection(&mut self) {
+        let chapter = self.match_chapter();
+        let mirror_summary = (self.fight_mode == FightMode::Mirror).then(|| {
+            let counts = self
+                .player_profile
+                .as_ref()
+                .map(PlayerProfile::match_counts);
+            let saved_fights = counts.as_ref().map_or(0, |counts| counts.total);
+            let opponent = self.mirror_opponent.as_ref();
+            let deck = opponent
+                .and_then(|opponent| opponent.deck.as_ref())
+                .map_or_else(
+                    || "Your mirror will play a copy of the deck you choose".into(),
+                    |deck| format!("Your mirror will play {} ({})", deck.name, deck.clan),
+                );
+            let detail = if self.history_issue {
+                "Match history could not be saved or loaded.".into()
+            } else if saved_fights == 0 {
+                "Starts with standard play and learns from your fights.".into()
+            } else {
+                let mut detail = format!(
+                    "{saved_fights} recorded · {} finished",
+                    counts.unwrap().completed
+                );
+                if let Some(opponent) = opponent {
+                    for tendency in mirror_tendencies(&opponent.style).take(2) {
+                        detail.push_str(" · ");
+                        detail.push_str(tendency);
+                    }
+                }
+                detail
+            };
+            (deck, detail)
+        });
+        match self.deck_picker.draw(
+            chapter,
+            self.fight_mode,
+            mirror_summary
+                .as_ref()
+                .map(|(deck, detail)| (deck.as_str(), detail.as_str())),
+            &self.deck_workshop,
+            &self.card_records,
+        ) {
+            DeckPickAction::None => {}
+            DeckPickAction::Back => {
+                self.screen = if self.fight_mode == FightMode::Story {
+                    Screen::RouteSelect
+                } else {
+                    Screen::Menu
+                }
+            }
+            DeckPickAction::Builder => {
+                self.library_return = Screen::DeckSelect;
+                self.screen = Screen::Library;
+            }
+            DeckPickAction::Start(deck) => self.begin_match(deck),
+        }
+    }
+
+    fn match_chapter(&self) -> crate::story::Chapter {
+        let mut chapter = CHAPTERS[self.chapter_index];
+        if self.fight_mode == FightMode::Mirror {
+            chapter.title = "Mirror Fight";
+            chapter.rival = "Your Mirror";
+        } else if self.chapter_index == 4 {
+            let (rival, clan, boss) = self.route.rival();
+            chapter.rival = rival;
+            chapter.rival_clan = clan;
+            chapter.rival_boss = boss;
+        }
+        chapter
+    }
+
     fn start_match(&mut self) {
+        self.pending_deck = None;
+        self.deck_picker = MatchDeckPicker::new(!self.deck_workshop.saved_decks().is_empty());
+        self.screen = Screen::DeckSelect;
+    }
+
+    fn begin_match(&mut self, deck: SelectedDeck) {
+        self.pending_deck = Some(deck);
+        self.match_recording = None;
         self.power_display = PowerDisplay::default();
+        self.ability_menu = AbilityMenu::default();
+        self.inspector = CardInspector::default();
         self.check_animation = CheckAnimation::default();
+        self.phase_transition = phase_transition::PhaseTransition::default();
         self.mulligan_selection.clear();
         self.match_game = None;
         self.loading_stage = 0;
         self.loading_started = get_time();
         self.selected_hand_card = None;
+        self.selected_rear_card = None;
         self.hand_page = 0;
         self.attack_selection = None;
         self.guard_selection = None;
@@ -900,6 +1473,37 @@ impl App {
         self.show_battle_log = false;
         self.screen = Screen::Loading;
     }
+}
+
+fn mirror_tendencies(style: &PlayStyle) -> impl Iterator<Item = &'static str> {
+    [
+        (
+            style.first_attack_vanguard,
+            "Opens with Vanguard",
+            "Opens with rear-guards",
+        ),
+        (style.boost, "Usually boosts", "Often skips boosts"),
+        (
+            style.target_vanguard,
+            "Targets Vanguard",
+            "Targets rear-guards",
+        ),
+        (style.guard, "Usually guards", "Often passes on guard"),
+    ]
+    .into_iter()
+    .filter_map(|(preference, frequent, infrequent)| {
+        if preference.opportunities < 3 {
+            return None;
+        }
+        let share = preference.chosen as f64 / preference.opportunities as f64;
+        if share >= 2.0 / 3.0 {
+            Some(frequent)
+        } else if share <= 1.0 / 3.0 {
+            Some(infrequent)
+        } else {
+            None
+        }
+    })
 }
 
 fn embedded_texture(bytes: &[u8]) -> Texture2D {
@@ -935,43 +1539,42 @@ fn unit_name(unit: AttackUnit, player: &crate::game::card::Player) -> &'static s
 }
 
 fn visible_card_names(game: &MatchGame) -> Vec<String> {
-    let mut names: Vec<_> = game
-        .player
-        .hand
-        .iter()
-        .map(|card| card.name.to_owned())
-        .collect();
+    let mut names: Vec<_> = game.player.hand.iter().map(|card| card.art_key()).collect();
     if let Some(attack) = &game.pending_attack {
-        names.extend(attack.guardians.iter().map(|card| card.name.to_string()));
+        names.extend(attack.guardians.iter().map(|card| card.art_key()));
+    }
+    if let Some(pending) = &game.pending_ability {
+        names.push(pending.source_card.art_key());
+        if !pending.cpu {
+            names.extend(
+                game.ability_visible_cards()
+                    .into_iter()
+                    .map(|i| game.ability_choice_card(i).unwrap().art_key()),
+            );
+        }
     }
     for player in [&game.player, &game.cpu] {
         if let Some(card) = player.drop_zone.last() {
-            names.push(card.name.to_owned());
+            names.push(card.art_key());
         }
         if let Some(check) = &player.last_check {
             names.push(checked_card_name(check).to_owned());
         }
         if let Some(vanguard) = &player.vanguard {
-            names.push(vanguard.card.name.to_string());
+            names.push(vanguard.card.art_key());
         }
         names.extend(
             player
                 .damage
                 .iter()
                 .filter(|card| card.face_up)
-                .map(|card| card.card.name.to_owned()),
+                .map(|card| card.card.art_key()),
         );
-        names.extend(
-            player
-                .rear
-                .iter()
-                .flatten()
-                .map(|unit| unit.card.name.to_string()),
-        );
+        names.extend(player.rear.iter().flatten().map(|unit| unit.card.art_key()));
     }
     if game.phase == Phase::Draw {
         if let Some(card) = game.player.deck.last() {
-            names.push(card.name.to_owned());
+            names.push(card.art_key());
         }
     }
     names

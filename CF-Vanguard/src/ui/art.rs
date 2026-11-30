@@ -54,7 +54,16 @@ impl CardArt {
     }
 
     pub(super) fn preload(&mut self, names: &[String]) {
-        let keys: HashSet<_> = names.iter().map(|name| normalize_card_name(name)).collect();
+        let keys: HashSet<_> = names
+            .iter()
+            .map(|name| {
+                if name.starts_with("printing:") {
+                    name.clone()
+                } else {
+                    normalize_card_name(name)
+                }
+            })
+            .collect();
         self.preload_keys(keys);
     }
 
@@ -113,36 +122,10 @@ fn artwork_roots(
     project_root: &Path,
     working_directory: Option<&Path>,
 ) -> Vec<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Some(directory) = executable.and_then(Path::parent) {
-        // A copied executable can ship with assets beside it, or in the app's Resources.
-        candidates.push(directory.to_owned());
-        if directory.file_name().is_some_and(|name| name == "MacOS") {
-            if let Some(contents) = directory.parent() {
-                candidates.push(contents.join("Resources"));
-            }
-        }
-
-        // Standard Cargo builds can still locate the assets if the whole checkout was moved.
-        if let Some(target) = directory
-            .ancestors()
-            .find(|path| path.file_name().is_some_and(|name| name == "target"))
-        {
-            if let Some(checkout) = target.parent() {
-                candidates.push(checkout.to_owned());
-            }
-        }
-    }
-    candidates.push(project_root.to_owned());
-    candidates.extend(working_directory.map(Path::to_owned));
-
-    let mut roots = Vec::new();
-    for candidate in candidates {
-        if candidate.join("assets/card_images").is_dir() && !roots.contains(&candidate) {
-            roots.push(candidate);
-        }
-    }
-    roots
+    crate::platform::resource_roots(executable, project_root, working_directory)
+        .into_iter()
+        .filter(|root| root.join("assets/card_images").is_dir())
+        .collect()
 }
 
 pub(super) fn normalize_card_name(name: &str) -> String {
@@ -172,6 +155,33 @@ mod tests {
             assert!(art.load_image(&printing_key(record)).is_some());
         }
         assert_ne!(printing_key(&records[0]), printing_key(&records[1]));
+    }
+
+    #[test]
+    fn relocated_portable_package_loads_art_without_the_source_checkout() {
+        let root =
+            std::env::temp_dir().join(format!("vanguard-portable-art-{}", std::process::id()));
+        let assets = root.join("assets/card_images");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/card_images/BT01_001EN.png"),
+            assets.join("BT01_001EN.png"),
+        )
+        .unwrap();
+        let records = [
+            json!({"card_name": "Portable card", "image_file": "assets/card_images/BT01_001EN.png"}),
+        ];
+        let executable = root.join("vanguard_story.exe");
+        let card_art = CardArt::from_layout(
+            &records,
+            Some(&executable),
+            Path::new("missing-checkout"),
+            Some(Path::new("unrelated-working-directory")),
+        );
+        assert!(card_art
+            .load_image(&normalize_card_name("Portable card"))
+            .is_some());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

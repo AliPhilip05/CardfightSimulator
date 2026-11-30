@@ -3,8 +3,13 @@
 The [project README](../README.md) covers installation and controls. These documents explain how the implementation works.
 
 - [Architecture](architecture.md): startup, screen navigation, asset ownership, battle flow, and the conventions that keep drawing and input aligned.
+- [Desktop builds](desktop-builds.md): native Windows/Linux/macOS demo archives, build workflow, installation, resources, and save locations.
+- [Card abilities and costs](card-effects.md): file-driven skills, payment prompts, targeting, Overlord, and full card inspection.
+- [Printed-skill coverage](card-effect-coverage.json): complete catalog audit, recognized skills, and remaining missing mechanics; full automation is not yet complete.
+- [Dear Days 2 inspection research](research/dear-days-2-card-inspection.md): publisher references and input/presentation adaptations.
 - [Check animations](check-animations.md): fighter-dependent English drive/damage cut-ins, reveal motion, trigger effects, and timing.
-- [Deck workshop](deck-builder.md): nation/clan/grade browsing, sorting, real clan symbols, editing, saving, and custom Quick Fight decks.
+- [Deck workshop](deck-builder.md): nation/clan/grade browsing, sorting, real clan symbols, named deck creation/saving/deletion, drafts, and required match deck selection.
+- [Mirror Fight and match history](architecture.md#mirror-fight-and-match-history) explains how the local opponent learns decks and decisions.
 - [Function reference](functions.md): every named Rust function and Python asset-tool function, including private helpers and tests, grouped by source file.
 - [Research](../RESEARCH.md): era scope, rules references, and the publisher screenshots used for the field's presentation.
 - [VangPro research](research/vangpro-research.md): public-source and release-package analysis, versioned feature evidence, and an implementation roadmap for this simulator.
@@ -13,11 +18,11 @@ The [project README](../README.md) covers installation and controls. These docum
 - [Gameplay TODO](../todo.md): highlighted trigger/check/pause/end-turn functions and pending automatic battle completion.
 - [Saved game references](images/references/README.md): preserved publisher screenshots, RPS/turn-order presentation, redraw example, trailer frames and user attachments.
 
-## Current presentation
+## Presentation references
 
 ![Current title-screen capture](images/title-screen.png)
 
-`images/title-screen.png` is an unedited capture of the running desktop application, taken after the Planet Cray opening and sideways damage-stack update. Refresh it after changing the title scene, and keep the image references in both repository and app READMEs pointing to this file.
+`images/title-screen.png` is an unedited native reference from the earlier title presentation, before the display-DPI logo fix. The current title uses the same scene with a source-resolution wordmark and live era subtitle. Refresh the capture when native window capture is available again.
 
 ## Maintaining these documents
 
@@ -29,7 +34,7 @@ Run `cargo fmt --check`, `cargo test`, and `cargo build` from the application di
 
 ![Full-window deck workshop](images/deck-builder.png)
 
-This unchanged native capture shows clan symbols, top sorting/grade controls, real card previews, the deck strip, and live deck data.
+This earlier native reference shows clan symbols, top sorting/grade controls, real card previews, the deck strip, and live deck data. The current workshop adds My Decks and a deck-name field.
 
 ### Opening review captures
 

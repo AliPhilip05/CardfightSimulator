@@ -2,7 +2,7 @@
 
 use super::drawing::{CYAN, GOLD, RED};
 use super::{unit_name, AttackSelection, GuardSelection, MatchAction};
-use crate::game::engine::{AttackUnit, BattleStep, MatchGame, Phase, TriggerPart};
+use crate::game::engine::{AbilityStep, AttackUnit, BattleStep, MatchGame, Phase};
 use macroquad::prelude::Color;
 
 pub(super) struct ActionChoice {
@@ -27,6 +27,7 @@ impl MatchPrompt {
         attack_selection: Option<AttackSelection>,
         selected_hand: Option<usize>,
         guard_selection: Option<GuardSelection>,
+        selected_rear: Option<usize>,
     ) -> Self {
         let mut prompt = Self {
             tag: "YOUR DECISION",
@@ -37,22 +38,42 @@ impl MatchPrompt {
             choices: Vec::new(),
             combat: None,
         };
-        if let Some((part, name)) = game.trigger_decision() {
-            prompt.step = if game.pending_attack.as_ref().unwrap().step == BattleStep::Drive {
-                "DRIVE TRIGGER"
-            } else {
-                "DAMAGE TRIGGER"
+        if let Some(pending) = &game.pending_ability {
+            prompt.tag = "CARD ABILITY";
+            prompt.step = match pending.step {
+                AbilityStep::Offer => "AUTO ABILITY",
+                AbilityStep::CounterBlast | AbilityStep::Cost => "PAY COST FIRST",
+                AbilityStep::Effect => "RESOLVE EFFECT",
             };
-            prompt.title = part.instruction().into();
-            prompt.detail = format!(
-                "{} · {}",
-                name,
-                if part == TriggerPart::Heal {
-                    "Click a damage card's exposed strip. Face-down damage can be healed too."
-                } else {
-                    "Click a highlighted unit on your field to apply the trigger."
-                }
-            );
+            prompt.title = pending.instruction();
+            prompt.detail = match pending.step {
+                AbilityStep::Offer => format!("Cost: {}. {}. Activate this ability or decline.",pending.ability.cost_label(),pending.ability.summary()),
+                AbilityStep::CounterBlast => "Click face-up damage cards to turn them face down. Pay the full cost before the effect continues.".into(),
+                AbilityStep::Cost => "Choose the required soul/hand card or highlighted rear-guard. The full cost must be paid before the effect.".into(),
+                AbilityStep::Effect => format!("{}. Click a highlighted legal unit.",pending.ability.summary()),
+            };
+            prompt.accent = GOLD;
+            prompt.choice("VIEW CARD", MatchAction::ViewPendingAbility, false);
+            if game.can_finish_ability_selection() {
+                prompt.choice("DONE SELECTING", MatchAction::FinishAbilitySelection, true);
+            }
+            if pending.step == AbilityStep::Offer {
+                prompt.choice("ACTIVATE ABILITY", MatchAction::AcceptAbility, true);
+            }
+            if pending.can_cancel() {
+                prompt.choice(
+                    if pending.step == AbilityStep::Offer {
+                        "DECLINE ABILITY"
+                    } else {
+                        "CANCEL ABILITY"
+                    },
+                    MatchAction::DeclineAbility,
+                    false,
+                );
+            }
+            return prompt;
+        }
+        if game.trigger_decision().is_some() || game.trigger_result.is_some() {
             prompt.combat = game.battle_totals();
             return prompt;
         }
@@ -130,9 +151,9 @@ impl MatchPrompt {
                     }
                     .into();
                     prompt.combat = Some((
-                        attacker.unit(&game.player).map_or(0, |u| u.power())
+                        game.unit_power(false, attacker)
                             + if boost {
-                                game.boost_for(attacker).map_or(0, |u| u.power())
+                                game.boost_power(false, attacker)
                             } else {
                                 0
                             },
@@ -150,14 +171,13 @@ impl MatchPrompt {
                             format!(
                                 "{} can add {} power. Choose Boost or No Boost on the right.",
                                 unit.card.name,
-                                unit.power()
+                                game.boost_power(false, attacker)
                             )
                         },
                     );
                     prompt.combat = Some((
-                        attacker.unit(&game.player).map_or(0, |u| u.power())
-                            + game.boost_for(attacker).map_or(0, |u| u.power()),
-                        target.unit(&game.cpu).map_or(0, |u| u.power()),
+                        game.unit_power(false, attacker) + game.boost_power(false, attacker),
+                        game.unit_power(true, target),
                         0,
                     ));
                     prompt.choice(
@@ -213,16 +233,24 @@ impl MatchPrompt {
                         "Call {} to a highlighted circle. An occupied unit will be retired.",
                         card.name
                     );
+                } else if let Some(unit) = selected_rear
+                    .and_then(|slot| game.player.rear.get(slot))
+                    .and_then(Option::as_ref)
+                {
+                    prompt.step = "MAIN PHASE / MOVE";
+                    prompt.title = format!("Move {}", unit.card.name);
+                    prompt.detail = "Click the highlighted circle in the same column to move or swap. Click the selected unit again to cancel.".into();
+                    prompt.accent = GOLD;
                 } else {
                     prompt.title = "Build your field".into();
-                    prompt.detail = "Select a card, then a rear-guard circle. An occupied unit will be retired.".into();
+                    prompt.detail = "Select a hand card to call, or a highlighted rear-guard to move or swap within its column.".into();
                 }
                 if game.turn == 1 {
                     prompt.choice("END TURN", MatchAction::EndTurn, true);
                 } else {
                     prompt.choice("ENTER BATTLE", MatchAction::Battle, true);
                 }
-                if selected_hand.is_some() {
+                if selected_hand.is_some() || selected_rear.is_some() {
                     prompt.choice("CANCEL SELECTION", MatchAction::CancelSelection, false);
                 }
             }
@@ -291,13 +319,15 @@ mod tests {
     #[test]
     fn guard_decision_overrides_opponent_waiting_and_blocks_phase_actions() {
         let mut game = MatchGame::new(CHAPTERS[0]);
+        // This tests the guard prompt, independently of changing card skills.
+        game.set_effect_catalog(Default::default());
         game.phase = Phase::Battle;
         game.end_turn();
         for _ in 0..5 {
             game.advance_cpu_turn();
         }
         assert!(game.pending_attack.is_some());
-        let prompt = MatchPrompt::new(&game, None, None, None);
+        let prompt = MatchPrompt::new(&game, None, None, None, None);
         assert_eq!(prompt.tag, "YOUR DECISION");
         assert_eq!(prompt.step, "GUARD STEP");
         assert_eq!(prompt.choices[0].action, MatchAction::Resolve);
@@ -327,6 +357,7 @@ mod tests {
             }),
             None,
             None,
+            None,
         );
         assert_eq!(prompt.choices.len(), 3);
         assert!(prompt.detail.contains("7000"));
@@ -346,17 +377,41 @@ mod tests {
         let mut game = MatchGame::new(CHAPTERS[0]);
         game.phase = Phase::Ride;
         game.player.hand.clear();
-        let prompt = MatchPrompt::new(&game, None, None, None);
+        let prompt = MatchPrompt::new(&game, None, None, None, None);
         assert_eq!(prompt.title, "No legal ride in hand");
         assert_eq!(prompt.choices[0].action, MatchAction::SkipRide);
         assert!(prompt.choices[0].primary);
     }
     #[test]
+    fn main_rear_selection_explains_movement_and_offers_cancel() {
+        let mut game = MatchGame::new(CHAPTERS[0]);
+        game.phase = Phase::Call;
+        game.player.rear[0] = Some(Unit::new(Card::unit(
+            "Booster",
+            "Royal Paladin",
+            1,
+            7000,
+            5000,
+        )));
+        let prompt = MatchPrompt::new(&game, None, None, None, Some(0));
+        assert_eq!(prompt.step, "MAIN PHASE / MOVE");
+        assert_eq!(prompt.title, "Move Booster");
+        assert!(prompt.detail.contains("move or swap"));
+        assert!(prompt
+            .choices
+            .iter()
+            .any(|choice| choice.action == MatchAction::CancelSelection));
+        let prompt = MatchPrompt::new(&game, None, Some(0), None, None);
+        assert_eq!(prompt.title, "Choose a rear-guard circle");
+        assert!(prompt.detail.contains("retired"));
+    }
+
+    #[test]
     fn opening_main_offers_end_turn_instead_of_battle() {
         let mut game = MatchGame::new(CHAPTERS[0]);
         game.phase = Phase::Ride;
         game.skip_ride();
-        let prompt = MatchPrompt::new(&game, None, None, None);
+        let prompt = MatchPrompt::new(&game, None, None, None, None);
         assert!(prompt
             .choices
             .iter()

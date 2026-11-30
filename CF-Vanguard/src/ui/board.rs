@@ -2,8 +2,12 @@
 
 use super::cards::{draw_card_face, draw_field_unit, draw_guard_card};
 use super::drawing::{draw_centered, draw_round_panel, draw_wrapped, CREAM, PANEL};
+use super::motion::smoothstep;
+use super::trigger_prompt::{draw_effect_symbol, trigger_accent};
 use crate::game::card::{Card, Player, Unit};
-use crate::game::engine::MatchGame;
+use crate::game::engine::{
+    AttackUnit, MatchGame, TriggerOutcome, TriggerPart, TriggerResult, TRIGGER_POWER_BONUS,
+};
 use macroquad::prelude::*;
 use std::collections::HashMap;
 
@@ -33,6 +37,7 @@ pub(super) struct TabletopArt {
     pub zones: Texture2D,
     pub aichi_sleeve: Texture2D,
     pub kai_sleeve: Texture2D,
+    pub critical_icon: Texture2D,
 }
 
 impl TabletopArt {
@@ -198,9 +203,13 @@ pub(super) fn draw_battlefield(
     highlights: &BattlefieldHighlights,
     guardians: &[Card],
     stand_animation: Option<(bool, f32)>,
+    trigger_progress: f32,
 ) {
     draw_table_surface(layout);
-    draw_attack_path(game, layout);
+    let trigger_choice = game.trigger_decision().is_some();
+    if !trigger_choice && game.trigger_result.is_none() {
+        draw_attack_path(game, layout);
+    }
     let mouse = mouse_position().into();
     let mut damage_preview = None;
     for (cpu, side, rear_highlights, vanguard_highlight) in [
@@ -217,6 +226,39 @@ pub(super) fn draw_battlefield(
             highlights.player_vanguard,
         ),
     ] {
+        let stand_progress = stand_animation
+            .filter(|(side, _)| *side == cpu)
+            .map_or(0.0, |(_, progress)| progress);
+        let power_pending = |unit| match game.trigger_result {
+            Some(TriggerResult {
+                cpu: checking_cpu,
+                part: TriggerPart::Power,
+                outcome: TriggerOutcome::Unit { target, .. },
+                ..
+            }) if cpu == checking_cpu && target == unit => (TRIGGER_POWER_BONUS as f32
+                * (1.0 - smoothstep(trigger_progress / 0.57)))
+            .round() as i32,
+            _ => 0,
+        };
+        let draw_unit = |center, unit: Option<&Unit>, highlight, target| {
+            let display_unit = unit.cloned().map(|mut u| {
+                u.power_bonus += game.unit_power(cpu, target) - u.power();
+                u
+            });
+            draw_circle_unit(
+                layout,
+                center,
+                display_unit.as_ref(),
+                highlight,
+                card_art,
+                stand_progress,
+                power_pending(target),
+                &art.critical_icon,
+            );
+            if let Some(color) = highlight.filter(|_| trigger_choice && !cpu) {
+                draw_trigger_target(layout, center, color);
+            }
+        };
         let drawing = game.stage() == Some(crate::game::engine::TurnStage::Draw)
             && (game.phase == crate::game::engine::Phase::Cpu) == cpu;
         draw_side_zones(side, layout, cpu, art, card_art, drawing);
@@ -227,8 +269,17 @@ pub(super) fn draw_battlefield(
             art,
             card_art,
             mouse,
-            game.can_flip_damage(),
-            !cpu && highlights.player_damage,
+            DamageInteraction {
+                can_flip: game.can_flip_damage(),
+                heal_choice: !cpu && highlights.player_damage,
+                paying_cb: !cpu
+                    && game.pending_ability.as_ref().is_some_and(|p| {
+                        !p.cpu && p.step == crate::game::engine::AbilityStep::CounterBlast
+                    }),
+                payable_damage: (0..side.damage.len())
+                    .filter(|&i| !cpu && game.can_pay_ability_damage(i))
+                    .fold(0u64, |mask, i| mask | (1u64 << i)),
+            },
         ) {
             damage_preview = Some((card, area, cpu));
         }
@@ -241,15 +292,11 @@ pub(super) fn draw_battlefield(
                 28.0,
                 Color::from_rgba(246, 209, 75, 255),
             );
-            draw_circle_unit(
-                layout,
+            draw_unit(
                 center,
                 side.rear[slot].as_ref(),
                 *highlight,
-                card_art,
-                stand_animation
-                    .filter(|(side, _)| *side == cpu)
-                    .map_or(0.0, |(_, progress)| progress),
+                AttackUnit::Rear(slot),
             );
         }
         let center = layout.vanguard_center(cpu);
@@ -260,29 +307,120 @@ pub(super) fn draw_battlefield(
             34.0,
             Color::from_rgba(98, 170, 255, 255),
         );
-        draw_circle_unit(
-            layout,
+        draw_unit(
             center,
             side.vanguard.as_ref(),
             vanguard_highlight,
-            card_art,
-            stand_animation
-                .filter(|(side, _)| *side == cpu)
-                .map_or(0.0, |(_, progress)| progress),
+            AttackUnit::Vanguard,
         );
-        if !side.soul.is_empty() {
-            let direction = if cpu { -1.0 } else { 1.0 };
-            draw_count(
-                layout,
-                center + vec2(93.0, direction * 33.0),
-                &format!("SOUL {}", side.soul.len()),
-            );
-        }
+        draw_count(
+            layout,
+            center + vec2(77.0, if cpu { -86.0 } else { 86.0 }),
+            &format!("SOUL {}", side.soul.len()),
+        );
     }
     draw_guardians(layout, &art.zones, highlights.guardian, guardians, card_art);
     if let Some((card, area, cpu)) = damage_preview {
         draw_damage_preview(layout, area, cpu, card, card_art);
     }
+    if let Some(result) = game.trigger_result {
+        draw_trigger_recipient(layout, result, trigger_progress);
+    }
+}
+
+fn draw_trigger_target(layout: &BattlefieldLayout, center: Vec2, accent: Color) {
+    let scale = layout.scale_at(center);
+    let hover = layout.unit_at(mouse_position().into(), center);
+    let bob = (get_time() as f32 * 8.0).sin() * 3.0;
+    let point = layout.point(center + vec2(55.0, -65.0 + bob));
+    let size = if hover { 11.0 } else { 8.0 } * scale;
+    let left = point + vec2(-size, -size * 0.5);
+    let right = point + vec2(size, -size * 0.5);
+    let tip = point + vec2(0.0, size * 0.55);
+    let weight = (scale * 2.2).max(1.0);
+    for (from, to) in [(left, tip), (tip, right)] {
+        draw_line(
+            from.x,
+            from.y,
+            to.x,
+            to.y,
+            weight + 3.0,
+            Color::from_rgba(5, 12, 20, 241),
+        );
+        draw_line(
+            from.x,
+            from.y,
+            to.x,
+            to.y,
+            weight,
+            if hover { CREAM } else { accent },
+        );
+    }
+}
+
+fn draw_trigger_recipient(layout: &BattlefieldLayout, result: TriggerResult, progress: f32) {
+    let color = trigger_accent(result.part);
+    let (center, label) = match (result.part, result.outcome) {
+        (part, TriggerOutcome::Unit { target, .. }) => {
+            let circle = match target {
+                AttackUnit::Vanguard => layout.vanguard_center(result.cpu),
+                AttackUnit::Rear(slot) => layout.rear_center(slot, result.cpu),
+            };
+            let point = layout.point(circle);
+            let burst = smoothstep(progress / 0.68);
+            let scale = layout.scale_at(circle);
+            draw_circle(
+                point.x,
+                point.y,
+                CIRCLE_RADIUS * scale,
+                color.with_alpha(0.24 * (1.0 - burst)),
+            );
+            draw_circle_lines(
+                point.x,
+                point.y,
+                (CIRCLE_RADIUS + 29.0 * burst) * scale,
+                2.5 * scale,
+                color.with_alpha(0.9 * (1.0 - burst)),
+            );
+            let label = match part {
+                TriggerPart::Critical => "+1 CRIT",
+                TriggerPart::Power => "+5000",
+                TriggerPart::Stand => "STOOD",
+                _ => return,
+            };
+            (circle + vec2(43.0, -55.0), label)
+        }
+        (TriggerPart::Heal, TriggerOutcome::Healed { .. }) => {
+            (layout.damage_center(result.cpu), "−1 DMG")
+        }
+        _ => return,
+    };
+    let badge = layout.rect(
+        center - vec2(0.0, 12.0 * smoothstep(progress)),
+        vec2(104.0, 28.0),
+    );
+    let scale = layout.scale_at(center);
+    draw_rectangle(
+        badge.x,
+        badge.y,
+        badge.w,
+        badge.h,
+        Color::from_rgba(8, 14, 22, 250),
+    );
+    draw_rectangle_lines(badge.x, badge.y, badge.w, badge.h, 1.5, color);
+    draw_effect_symbol(
+        result.part,
+        vec2(badge.x + 14.0 * scale, badge.center().y),
+        15.0 * scale,
+        color,
+    );
+    draw_text(
+        label,
+        badge.x + 26.0 * scale,
+        badge.center().y + 6.0 * scale,
+        18.0 * scale,
+        color,
+    );
 }
 
 fn draw_table_surface(layout: &BattlefieldLayout) {
@@ -397,6 +535,8 @@ fn draw_circle_unit(
     highlight: Option<Color>,
     card_art: &HashMap<String, Texture2D>,
     stand_progress: f32,
+    power_pending: i32,
+    critical_icon: &Texture2D,
 ) {
     if let Some(color) = highlight {
         let point = layout.point(center);
@@ -417,6 +557,8 @@ fn draw_circle_unit(
             unit,
             card_art,
             stand_progress,
+            unit.power() - power_pending,
+            critical_icon,
         );
     }
 }
@@ -486,6 +628,13 @@ fn draw_guardians(
     }
 }
 
+struct DamageInteraction {
+    can_flip: bool,
+    heal_choice: bool,
+    paying_cb: bool,
+    payable_damage: u64,
+}
+
 fn draw_damage<'a>(
     side: &'a Player,
     layout: &BattlefieldLayout,
@@ -493,9 +642,14 @@ fn draw_damage<'a>(
     art: &TabletopArt,
     card_art: &HashMap<String, Texture2D>,
     mouse: Vec2,
-    can_flip: bool,
-    heal_choice: bool,
+    interaction: DamageInteraction,
 ) -> Option<(&'a Card, Rect)> {
+    let DamageInteraction {
+        can_flip,
+        heal_choice,
+        paying_cb,
+        payable_damage,
+    } = interaction;
     let center = layout.damage_center(cpu);
     let panel = layout.rect(center, DAMAGE_POCKET);
     draw_zone_frame(panel);
@@ -533,11 +687,22 @@ fn draw_damage<'a>(
                 },
             );
         }
+        let payable = payable_damage & (1u64 << index) != 0;
+        if !cpu && paying_cb && payable {
+            draw_rectangle_lines(
+                bounds.x,
+                bounds.y,
+                bounds.w,
+                bounds.h,
+                2.0,
+                Color::from_rgba(246, 209, 75, 255),
+            );
+        }
         if hovered_index == Some(index) {
             if damage.face_up {
                 hovered = Some((&damage.card, bounds));
             }
-            if !cpu && (can_flip || heal_choice) {
+            if !cpu && (can_flip || heal_choice || paying_cb && payable) {
                 draw_rectangle_lines(
                     bounds.x - 2.0,
                     bounds.y - 2.0,
@@ -555,12 +720,18 @@ fn draw_damage<'a>(
         resources,
         &format!("CB {} / {}", side.face_up_damage(), side.damage.len()),
     );
-    if !cpu && (can_flip || heal_choice) {
+    if !cpu && (can_flip || heal_choice || paying_cb) {
         if let Some(index) = hovered_index {
             draw_count(
                 layout,
                 center + vec2(0.0, -172.0),
-                if heal_choice {
+                if paying_cb {
+                    if side.damage[index].face_up {
+                        "CLICK: PAY COUNTER-BLAST"
+                    } else {
+                        "ALREADY FACE DOWN"
+                    }
+                } else if heal_choice {
                     "CLICK: HEAL DAMAGE"
                 } else if side.damage[index].face_up {
                     "CLICK: COUNTER-BLAST"

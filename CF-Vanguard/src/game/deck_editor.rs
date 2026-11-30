@@ -135,7 +135,7 @@ pub fn is_trigger(card: &Value) -> bool {
         .any(|kind| field(card, "card_trigger").contains(kind))
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct EditedDeck {
     pub cards: Vec<usize>,
 }
@@ -180,12 +180,13 @@ impl EditedDeck {
             return Err("Deck contains unavailable cards.");
         }
         if self.cards.len() != 50 {
-            return Err("Build a 50-card deck to use it in Quick Fight.");
+            return Err("Build a 50-card deck to enter a match.");
         }
         let clan = field(&records[self.cards[0]], "clan");
         let mut counts = HashMap::new();
         let mut triggers = 0;
         let mut heals = 0;
+        let mut sentinels = 0;
         let mut starter = false;
         for i in &self.cards {
             let card = &records[*i];
@@ -198,8 +199,12 @@ impl EditedDeck {
                 return Err("Four copies maximum, including other printings.");
             }
             triggers += usize::from(is_trigger(card));
+            sentinels += usize::from(field(card, "text").contains("[CONT]:Sentinel"));
             heals += usize::from(field(card, "card_trigger").contains("Heal"));
             starter |= number(card, "grade") == 0 && !is_trigger(card);
+        }
+        if sentinels > 4 {
+            return Err("Use no more than four Sentinels across all names.");
         }
         if triggers != 16 {
             return Err("A classic deck needs exactly 16 triggers.");
@@ -273,21 +278,6 @@ impl EditedDeck {
         deck
     }
 
-    pub fn save(&self, records: &[Value]) -> Result<(), String> {
-        self.validation(records).map_err(str::to_owned)?;
-        let path = saved_deck_path().ok_or("Cannot locate the user data folder.")?;
-        std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-        let numbers: Vec<_> = self
-            .cards
-            .iter()
-            .map(|i| field(&records[*i], "card_number"))
-            .collect();
-        let json = serde_json::to_string_pretty(&numbers).map_err(|e| e.to_string())?;
-        let temporary = path.with_extension("tmp");
-        std::fs::write(&temporary, json).map_err(|e| e.to_string())?;
-        std::fs::rename(temporary, path).map_err(|e| e.to_string())
-    }
-
     pub fn load(records: &[Value]) -> Result<Option<Self>, String> {
         let Some(path) = saved_deck_path() else {
             return Ok(None);
@@ -314,7 +304,7 @@ impl EditedDeck {
     }
 }
 
-fn saved_deck_path() -> Option<PathBuf> {
+pub(super) fn saved_deck_path() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         Some(
             PathBuf::from(std::env::var_os("HOME")?)
@@ -459,6 +449,35 @@ mod tests {
             .iter()
             .chain(game.player.deck.iter())
             .all(|c| c.clan == "Kagero"));
+    }
+
+    #[test]
+    fn sentinel_limit_combines_different_names_and_printings() {
+        let records = catalog();
+        let mut deck = EditedDeck::sample("Royal Paladin", &records);
+        let a = records
+            .iter()
+            .position(|r| field(r, "card_name") == "Flash Shield, Iseult")
+            .unwrap();
+        let b = records
+            .iter()
+            .position(|r| field(r, "card_name") == "Flashing Jewel Knight, Iseult")
+            .unwrap();
+        let slots: Vec<_> = deck
+            .cards
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| !is_trigger(&records[**i]) && number(&records[**i], "grade") > 0)
+            .map(|(i, _)| i)
+            .take(8)
+            .collect();
+        for (n, i) in slots.into_iter().enumerate() {
+            deck.cards[i] = if n < 4 { a } else { b };
+        }
+        assert_eq!(
+            deck.validation(&records),
+            Err("Use no more than four Sentinels across all names.")
+        );
     }
 
     #[test]

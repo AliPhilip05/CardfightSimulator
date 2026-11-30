@@ -398,5 +398,31 @@
     "source": "User-supplied check-animation reference, 2026-11-25",
     "processing": "Unchanged attachment; reference only, not embedded in runtime",
     "sha256": "2e75dc42e65bdd32bda267a8ed81dcd474510c066eaef24de0110a728982ed77"
+  },
+  {
+    "file": "dear-days-2-steam-field.jpg",
+    "source_url": "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/2457540/ss_fc088d44176974ea9246b6334b26eb2a0f038868.1920x1080.jpg?t=1791499119",
+    "source_page": "https://store.steampowered.com/app/2457540/",
+    "processing": "Unchanged publisher screenshot; reference only",
+    "sha256": "945ef8c848098c879e4b870b37991c2e2b01d07f8af3f6cf11e030ad1d69893e"
+  },
+  {
+    "file": "dear-days-2-steam-deck-detail.jpg",
+    "source_url": "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/2457540/ss_c859b871c95b3c60bf15272f83ad2cbdab9bb257.1920x1080.jpg?t=1791499119",
+    "source_page": "https://store.steampowered.com/app/2457540/",
+    "processing": "Unchanged publisher screenshot; reference only",
+    "sha256": "4ebd7a756cd17ff77bcba58f7963ab348a84706c52bb4b42f99485c4c421a5f7"
+  },
+  {
+    "file": "dear-days-2-trigger-power-selection.png",
+    "source_url": "https://www.youtube.com/watch?v=v_lmSPXkjtE&t=581s",
+    "source_page": "https://www.youtube.com/watch?v=v_lmSPXkjtE",
+    "note": "Dear Days 2 Vintage Fight first-hand gameplay frame at 581 seconds. Bushiroad-sponsored video by 爆アド.com. Research reference."
+  },
+  {
+    "file": "dear-days-2-trigger-recipient.png",
+    "source_url": "https://www.youtube.com/watch?v=v_lmSPXkjtE&t=584.1s",
+    "source_page": "https://www.youtube.com/watch?v=v_lmSPXkjtE",
+    "note": "Dear Days 2 Vintage Fight first-hand gameplay frame at 584.1 seconds. Bushiroad-sponsored video by 爆アド.com. Research reference."
   }
 ]

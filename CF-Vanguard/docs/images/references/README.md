@@ -22,3 +22,9 @@ Do not confuse these references with [current application captures](../../README
 - [Supplied Dear Days sequence](user-dear-days-check-sequence.png): the checking fighter's character panel, cut-in transition, trigger announcement, and return to the field. The existing publisher trailer source in `sources.json` shows the damage sequence around 27.4–32.4 seconds.
 
 These attachments are preserved unchanged. English check ribbons, motion, frame, and symbols are recreated in runtime drawing code; official standing characters, sleeves, real card art, and zone art come from the existing collected assets. [Native implementation captures](../../check-animations.md) are separate from these game references.
+
+Dear Days 2 Vintage trigger selection is preserved in [the power prompt](dear-days-2-trigger-power-selection.png) and [the chosen recipient](dear-days-2-trigger-recipient.png). These frames come from the Bushiroad-sponsored gameplay video at 9:41 and 9:44. The prompt asks which unit receives power, while the field keeps the revealed Heal card visible. [Gameplay source](https://www.youtube.com/watch?v=v_lmSPXkjtE&t=581s)
+
+## Dear Days 2 card inspection
+
+Publisher Steam captures retain the [full-card deck preview and C: Detail control](dear-days-2-steam-deck-detail.jpg) and [field selection layout](dear-days-2-steam-field.jpg). See the [inspection research](../../research/dear-days-2-card-inspection.md) for observed behavior, the official full-card-detail update, and which input bindings are this project’s adaptations.

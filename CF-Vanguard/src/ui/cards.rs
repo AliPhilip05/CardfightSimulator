@@ -1,8 +1,8 @@
 //! Card faces and hand placement.
 
 use super::drawing::{
-    button, clan_color, draw_centered, draw_round_panel, draw_star, draw_wrapped, CREAM, CYAN,
-    GOLD, MUTED, PANEL, PANEL_LIGHT,
+    button, clan_color, draw_centered, draw_star, draw_wrapped, CREAM, CYAN, GOLD, MUTED, PANEL,
+    PANEL_LIGHT,
 };
 use crate::game::card::{Card, Unit};
 use crate::game::engine::{MatchGame, Phase};
@@ -14,6 +14,8 @@ pub(super) fn draw_field_unit(
     unit: &Unit,
     card_art: &HashMap<String, Texture2D>,
     stand_progress: f32,
+    displayed_power: i32,
+    critical_icon: &Texture2D,
 ) {
     let mut face = if unit.rested {
         Rect::new(
@@ -78,44 +80,42 @@ pub(super) fn draw_field_unit(
         draw_centered("LOCKED", face.x, face.center().y + 4.0, face.w, 13.0, CYAN);
         return;
     }
-    let h = (rect.h * 0.14).max(14.0);
-    let w = rect.w * 1.12;
-    let x = face.center().x - w * 0.5;
-    let y = face.bottom() - h * 0.35;
-    draw_rectangle(x, y, w, h, Color::from_rgba(3, 9, 15, 236));
-    let power = unit.power().to_string();
-    let size = (rect.h * 0.16).max(14.0);
-    draw_centered(&power, x + 1.0, y + h * 0.86 + 1.0, w, size, BLACK);
-    draw_centered(
-        &power,
-        x,
-        y + h * 0.86,
-        w,
-        size,
-        if unit.power_bonus > 0 {
-            CYAN
-        } else {
-            Color::from_rgba(255, 222, 101, 255)
+    let scale = (rect.h / 139.0).max(0.45);
+    let power = displayed_power.to_string();
+    let critical = unit.critical().to_string();
+    let grade = format!("G{}", unit.card.grade);
+    let size = 19.0 * scale;
+    let small_size = 15.0 * scale;
+    let icon_size = 16.0 * scale;
+    let gap = 6.0 * scale;
+    let grade_width = measure_text(&grade, None, small_size as u16, 1.0).width;
+    let critical_width = measure_text(&critical, None, small_size as u16, 1.0).width;
+    let power_width = measure_text(&power, None, size as u16, 1.0).width;
+    let width = grade_width + icon_size + critical_width + power_width + gap * 5.0;
+    let height = 23.0 * scale;
+    let x = face.center().x - width * 0.5;
+    let y = face.bottom() - 3.0 * scale;
+    draw_rectangle(x, y, width, height, Color::from_rgba(3, 9, 15, 242));
+    let baseline = y + 17.0 * scale;
+    let grade_x = x + gap;
+    draw_text(&grade, grade_x, baseline, small_size, CREAM);
+    let icon_x = grade_x + grade_width + gap;
+    draw_texture_ex(
+        critical_icon,
+        icon_x,
+        y + (height - icon_size) * 0.5,
+        GOLD,
+        DrawTextureParams {
+            dest_size: Some(vec2(icon_size, icon_size)),
+            ..Default::default()
         },
     );
-    if unit.critical() > 1 {
-        draw_text(
-            &format!("CRIT {}", unit.critical()),
-            face.x,
-            face.y - 8.0,
-            13.0,
-            GOLD,
-        );
-    }
-    let grade = format!("G{}", unit.card.grade);
-    draw_rectangle(
-        face.x - 3.0,
-        face.y - 3.0,
-        22.0,
-        15.0,
-        Color::from_rgba(7, 18, 27, 235),
-    );
-    draw_text(&grade, face.x, face.y + 9.0, 12.0, WHITE);
+    let critical_x = icon_x + icon_size + gap * 0.5;
+    draw_text(&critical, critical_x, baseline, small_size, GOLD);
+    let power_x = x + width - gap - power_width;
+    let power_color = if unit.power_bonus > 0 { CYAN } else { GOLD };
+    draw_text(&power, power_x + scale, baseline + scale, size, BLACK);
+    draw_text(&power, power_x, baseline, size, power_color);
 }
 
 pub(super) fn draw_guard_card(rect: Rect, card: &Card, card_art: &HashMap<String, Texture2D>) {
@@ -137,7 +137,10 @@ pub(super) fn draw_card_face(
         Color::new(0.0, 0.0, 0.0, 0.36),
     );
     draw_rectangle(rect.x, rect.y, rect.w, rect.h, PANEL);
-    if let Some(texture) = card_art.get(&super::normalize_card_name(card.name)) {
+    if let Some(texture) = card_art
+        .get(&card.art_key())
+        .or_else(|| card_art.get(&super::normalize_card_name(card.name)))
+    {
         let size = if turned {
             vec2(rect.h, rect.w)
         } else {
@@ -511,9 +514,6 @@ pub(super) fn draw_player_hand(
         let hover_color = if selected == Some(index) { GOLD } else { CREAM };
         draw_line(rect.x, rect.y, rect.x + width, rect.y, 2.0, hover_color);
         draw_line(rect.x, rect.y, rect.x, rect.bottom(), 2.0, hover_color);
-        if !is_mouse_button_down(MouseButton::Left) {
-            draw_hand_preview(panel, &game.player.hand[index], card_art);
-        }
     }
 
     if layout.count == 0 {
@@ -554,19 +554,6 @@ fn draw_shield_label(rect: Rect, visible_width: f32, shield: i32, color: Color) 
         fontsize,
         color,
     );
-}
-
-fn draw_hand_preview(panel: Rect, card: &Card, card_art: &HashMap<String, Texture2D>) {
-    let height = (panel.top() - 76.0).min(226.0);
-    if height < 106.0 || panel.w < 245.0 {
-        return;
-    }
-    let width = height * CARD_ASPECT;
-    let x = panel.right() - width - HAND_GUTTER;
-    let y = panel.top() - height - 11.0;
-    let rect = Rect::new(x, y, width, height);
-    draw_round_panel(x - 4.0, y - 4.0, width + 8.0, height + 8.0, PANEL, MUTED);
-    draw_card_face(rect, card, false, card_art);
 }
 
 pub(super) fn fit_caption(text: &str, width: f32, font_size: u16) -> String {

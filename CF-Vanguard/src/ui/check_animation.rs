@@ -523,10 +523,12 @@ fn secondary_label(reveal: &CheckReveal) -> &'static str {
     }
     match reveal.card.trigger {
         Trigger::Critical => "+1 CRITICAL",
-        Trigger::Draw => "DRAW 1 CARD",
+        Trigger::Draw if reveal.secondary_available => "DRAW 1 CARD",
+        Trigger::Draw => "NO CARD TO DRAW",
         Trigger::Stand if reveal.secondary_available => "STAND A REAR-GUARD",
         Trigger::Stand => "NO REAR-GUARD TO STAND",
-        Trigger::Heal if reveal.secondary_available => "RECOVER 1 DAMAGE",
+        Trigger::Heal if reveal.secondary_available && reveal.cpu => "HEAL 1 DAMAGE",
+        Trigger::Heal if reveal.secondary_available => "CHOOSE 1 DAMAGE TO HEAL",
         Trigger::Heal => "HEAL CONDITION NOT MET",
         Trigger::None => "",
     }
@@ -576,19 +578,22 @@ fn draw_trigger(reveal: &CheckReveal, frame: Rect, scale: f32, time: f32, alpha:
         -0.04,
         color.with_alpha(alpha),
     );
+    let effect = secondary_label(reveal);
+    let (first, second) = if reveal.trigger_active {
+        (effect, "+5000 POWER NEXT")
+    } else {
+        ("TRIGGER UNIT", effect)
+    };
+    let effect_size = (24.0 * scale).min(frame.w * 0.22 / (first.len() as f32 * 0.58).max(1.0));
     outlined_text(
-        if reveal.trigger_active {
-            "+5000 POWER"
-        } else {
-            "TRIGGER UNIT"
-        },
+        first,
         origin + vec2(0.0, 53.0 * scale),
-        24.0 * scale,
+        effect_size,
         -0.04,
         GOLD.with_alpha(alpha),
     );
     outlined_text(
-        secondary_label(reveal),
+        second,
         origin + vec2(0.0, 80.0 * scale),
         15.0 * scale,
         -0.04,
@@ -743,10 +748,16 @@ mod tests {
     #[test]
     fn trigger_copy_respects_clan_and_secondary_conditions() {
         let mut event = reveal(1, Trigger::Heal);
+        assert_eq!(secondary_label(&event), "CHOOSE 1 DAMAGE TO HEAL");
+        event.cpu = true;
+        assert_eq!(secondary_label(&event), "HEAL 1 DAMAGE");
         event.secondary_available = false;
         assert_eq!(secondary_label(&event), "HEAL CONDITION NOT MET");
         event.trigger_active = false;
         assert_eq!(secondary_label(&event), "NO MATCHING CLAN");
+        let mut draw = reveal(2, Trigger::Draw);
+        draw.secondary_available = false;
+        assert_eq!(secondary_label(&draw), "NO CARD TO DRAW");
         for kind in [
             Trigger::Critical,
             Trigger::Draw,

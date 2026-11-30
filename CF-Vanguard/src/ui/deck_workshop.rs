@@ -1,14 +1,15 @@
 //! Card-first deck workshop with shared logical drawing and pointer coordinates.
 
 use super::art::CardArt;
+use super::card_inspector::{detail_requested, draw_printed_rules, printable_rules, DetailLayout};
 use super::drawing::{
     draw_centered, draw_round_panel, draw_wrapped, CREAM, CYAN, GOLD, INK, MUTED, PANEL,
     PANEL_LIGHT, RED,
 };
-use crate::game::card::Card;
 use crate::game::deck_editor::{
     field, is_trigger, nation, number, CardSort, CatalogFilter, EditedDeck, NATIONS,
 };
+use crate::game::deck_library::{DeckLibrary, NamedDeck};
 use macroquad::prelude::*;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -23,35 +24,50 @@ pub(super) enum WorkshopAction {
     Fight,
 }
 
+#[derive(Clone, Copy)]
+enum DeckChange {
+    New,
+    Load(u64),
+    Delete(u64),
+}
+
 pub(super) struct DeckWorkshop {
     logo: Texture2D,
     sleeve: Texture2D,
     icons: HashMap<&'static str, Texture2D>,
     filter: CatalogFilter,
     deck: EditedDeck,
-    saved: Option<EditedDeck>,
+    library: DeckLibrary,
+    editing_id: Option<u64>,
+    deck_name: String,
+    naming: bool,
+    name_selected: bool,
+    decks_open: bool,
+    library_page: usize,
+    pending_change: Option<DeckChange>,
     page: usize,
     deck_page: usize,
     selected: Option<usize>,
     searching: bool,
     sort_open: bool,
     details: bool,
+    detail_scroll: usize,
     status: String,
 }
 
 impl DeckWorkshop {
     pub(super) fn new(records: &[Value]) -> Self {
-        let (saved, status) = match EditedDeck::load(records) {
-            Ok(Some(deck)) => (Some(deck), "Saved Quick Fight deck loaded.".into()),
-            Ok(None) => (
-                None,
-                "Choose a clan and load a sample, or build your own deck.".into(),
+        let (library, status) = match DeckLibrary::load(records) {
+            Ok(library) => (
+                library,
+                "Create a deck or open My Decks to edit a saved list.".into(),
             ),
-            Err(error) => (None, format!("Could not load saved deck: {error}")),
+            Err(error) => (
+                DeckLibrary::default(),
+                format!("Could not load decks: {error}"),
+            ),
         };
-        let deck = EditedDeck {
-            cards: saved.as_ref().map(|d| d.cards.clone()).unwrap_or_default(),
-        };
+        let deck = EditedDeck::default();
         Self {
             logo: super::embedded_texture(include_bytes!(
                 "../../assets/presentation/vanguard-logo.png"
@@ -60,19 +76,86 @@ impl DeckWorkshop {
             icons: clan_icons(),
             filter: CatalogFilter::default(),
             deck,
-            saved,
+            library,
+            editing_id: None,
+            deck_name: "New Deck".into(),
+            naming: false,
+            name_selected: false,
+            decks_open: false,
+            library_page: 0,
+            pending_change: None,
             page: 0,
             deck_page: 0,
             selected: None,
             searching: false,
             sort_open: false,
             details: false,
+            detail_scroll: 0,
             status,
         }
     }
 
-    pub(super) fn quick_fight_deck(&self, records: &[Value]) -> Option<Vec<Card>> {
-        self.saved.as_ref()?.playable(records).ok()
+    pub(super) fn saved_decks(&self) -> &[NamedDeck] {
+        &self.library.decks
+    }
+
+    pub(super) fn clan_icon(&self, clan: &str) -> Option<&Texture2D> {
+        self.icons.get(clan)
+    }
+
+    fn dirty(&self) -> bool {
+        match self
+            .editing_id
+            .and_then(|id| self.library.decks.iter().find(|d| d.id == id))
+        {
+            Some(saved) => {
+                saved.name != self.deck_name.trim() || saved.deck.cards != self.deck.cards
+            }
+            None => !self.deck.cards.is_empty() || self.deck_name != "New Deck",
+        }
+    }
+
+    fn request_change(&mut self, change: DeckChange, records: &[Value]) {
+        self.naming = false;
+        if matches!(change, DeckChange::Delete(_)) || self.dirty() {
+            self.pending_change = Some(change);
+        } else {
+            self.apply_change(change, records);
+        }
+    }
+
+    fn apply_change(&mut self, change: DeckChange, records: &[Value]) {
+        match change {
+            DeckChange::New => {
+                self.deck = EditedDeck::default();
+                self.editing_id = None;
+                self.deck_name = "New Deck".into();
+                self.naming = true;
+                self.name_selected = true;
+                self.status = "New deck created. Enter a name, add cards, then save.".into();
+            }
+            DeckChange::Load(id) => {
+                if let Some(saved) = self.library.decks.iter().find(|d| d.id == id) {
+                    self.deck = saved.deck.clone();
+                    self.editing_id = Some(id);
+                    self.deck_name = saved.name.clone();
+                    self.status = format!("Editing {}. Save to keep your changes.", saved.name);
+                }
+                self.decks_open = false;
+            }
+            DeckChange::Delete(id) => match self.library.delete(id, records) {
+                Ok(()) => {
+                    if self.editing_id == Some(id) {
+                        // Keep the open cards as an unsaved draft after deleting the stored list.
+                        self.editing_id = None;
+                    }
+                    self.status = "Saved deck deleted.".into();
+                }
+                Err(error) => self.status = format!("Could not delete deck: {error}"),
+            },
+        }
+        self.deck_page = 0;
+        self.pending_change = None;
     }
 
     pub(super) fn draw(&mut self, records: &[Value], art: &mut CardArt) -> WorkshopAction {
@@ -98,8 +181,19 @@ impl DeckWorkshop {
         art: &mut CardArt,
         mouse: Vec2,
     ) -> WorkshopAction {
+        let inspect_requested =
+            detail_requested() && !self.details && !self.searching && !self.naming;
+        if self.details && detail_requested() {
+            self.details = false;
+        }
         if is_key_pressed(KeyCode::Escape) {
-            if self.details {
+            if self.pending_change.is_some() {
+                self.pending_change = None;
+            } else if self.decks_open {
+                self.decks_open = false;
+            } else if self.naming {
+                self.naming = false;
+            } else if self.details {
                 self.details = false;
             } else if self.sort_open {
                 self.sort_open = false;
@@ -109,7 +203,46 @@ impl DeckWorkshop {
                 return WorkshopAction::Menu;
             }
         }
-        if self.searching && !self.details {
+        if self.naming && !self.decks_open && self.pending_change.is_none() {
+            let shortcut = is_key_down(KeyCode::LeftSuper)
+                || is_key_down(KeyCode::RightSuper)
+                || is_key_down(KeyCode::LeftControl)
+                || is_key_down(KeyCode::RightControl);
+            if shortcut && is_key_pressed(KeyCode::A) {
+                self.name_selected = true;
+            }
+            if is_key_pressed(KeyCode::Backspace) {
+                if self.name_selected {
+                    self.deck_name.clear();
+                } else {
+                    self.deck_name.pop();
+                }
+                self.name_selected = false;
+            }
+            while let Some(c) = get_char_pressed() {
+                if !shortcut && !c.is_control() {
+                    if self.name_selected {
+                        self.deck_name.clear();
+                        self.name_selected = false;
+                    }
+                    if self.deck_name.chars().count() < 40 {
+                        self.deck_name.push(c);
+                    }
+                }
+            }
+            if is_key_pressed(KeyCode::Enter) {
+                self.naming = false;
+            }
+            if is_mouse_button_pressed(MouseButton::Left)
+                && !Rect::new(448.0, 710.0, 217.0, 29.0).contains(mouse)
+            {
+                self.naming = false;
+            }
+        } else if self.searching
+            && !self.details
+            && !self.decks_open
+            && self.pending_change.is_none()
+        {
             let old = self.filter.query.clone();
             if is_key_pressed(KeyCode::Backspace) {
                 self.filter.query.pop();
@@ -128,7 +261,8 @@ impl DeckWorkshop {
         } else {
             while get_char_pressed().is_some() {}
         }
-        let interactive = !self.details && !self.sort_open;
+        let interactive =
+            !self.details && !self.sort_open && !self.decks_open && self.pending_change.is_none();
         draw_rectangle(0.0, 0.0, WIDTH, HEIGHT, INK);
         for i in 0..16 {
             draw_line(
@@ -153,7 +287,18 @@ impl DeckWorkshop {
         );
         draw_text("DECK BUILD", 264.0, 49.0, 32.0, CREAM);
         draw_text("LIMIT BREAK / BREAK RIDE", 265.0, 74.0, 13.0, MUTED);
-        draw_text("COLLECTION  /  MAIN DECK", 609.0, 53.0, 17.0, CYAN);
+        if control(
+            "MY DECKS",
+            Rect::new(609.0, 28.0, 220.0, 40.0),
+            false,
+            CYAN,
+            mouse,
+            interactive,
+        ) {
+            self.decks_open = true;
+            self.searching = false;
+            self.naming = false;
+        }
         draw_text(
             "BT01 - BT15   /   EB01 - EB10   /   TD01 - TD13",
             900.0,
@@ -162,7 +307,7 @@ impl DeckWorkshop {
             MUTED,
         );
         if control(
-            "BACK TO MENU",
+            "BACK",
             Rect::new(1250.0, 28.0, 166.0, 40.0),
             false,
             MUTED,
@@ -310,6 +455,11 @@ impl DeckWorkshop {
                     CREAM,
                 );
                 if hover {
+                    if inspect_requested {
+                        self.selected = Some(*i);
+                        self.detail_scroll = 0;
+                        self.details = true;
+                    }
                     if is_mouse_button_pressed(MouseButton::Left) {
                         self.selected = Some(*i);
                         self.searching = false;
@@ -321,8 +471,21 @@ impl DeckWorkshop {
                 }
             }
         }
-        self.draw_deck(records, art, mouse, interactive);
-        self.draw_preview(records, art, mouse, interactive);
+        self.draw_deck(
+            records,
+            art,
+            mouse,
+            interactive && !self.details,
+            inspect_requested,
+        );
+        let interactive = interactive && self.pending_change.is_none() && !self.decks_open;
+        self.draw_preview(
+            records,
+            art,
+            mouse,
+            interactive && !self.details,
+            inspect_requested,
+        );
         let mut action = WorkshopAction::None;
         if self.draw_statistics(records, mouse, interactive) {
             action = WorkshopAction::Fight;
@@ -330,8 +493,8 @@ impl DeckWorkshop {
         draw_line(24.0, 912.0, 1416.0, 912.0, 1.0, PANEL_LIGHT);
         clipped_text(&self.status, 26.0, 938.0, 890.0, 15.0, MUTED);
         draw_text(
-            "CLICK: INSPECT    RIGHT CLICK: REMOVE    SCROLL: BROWSE",
-            969.0,
+            "V / MIDDLE CLICK: DETAILS    RIGHT CLICK: REMOVE",
+            1040.0,
             938.0,
             12.0,
             MUTED,
@@ -341,18 +504,16 @@ impl DeckWorkshop {
         }
         if self.details {
             if let Some(i) = self.selected {
-                draw_details(&records[i], art);
+                if draw_details(&records[i], art, mouse, &mut self.detail_scroll) {
+                    self.details = false;
+                }
             }
-            if control(
-                "CLOSE",
-                Rect::new(1210.0, 112.0, 100.0, 38.0),
-                false,
-                CYAN,
-                mouse,
-                true,
-            ) {
-                self.details = false;
-            }
+        }
+        if self.decks_open {
+            self.draw_saved_decks(records, mouse);
+        }
+        if let Some(change) = self.pending_change {
+            self.draw_change_confirmation(change, records, mouse);
         }
         action
     }
@@ -570,7 +731,14 @@ impl DeckWorkshop {
         }
     }
 
-    fn draw_deck(&mut self, records: &[Value], art: &CardArt, mouse: Vec2, enabled: bool) {
+    fn draw_deck(
+        &mut self,
+        records: &[Value],
+        art: &CardArt,
+        mouse: Vec2,
+        enabled: bool,
+        inspect_requested: bool,
+    ) {
         draw_round_panel(250.0, 704.0, 818.0, 192.0, PANEL, PANEL_LIGHT);
         draw_text("YOUR DECK", 265.0, 729.0, 17.0, CREAM);
         draw_text(
@@ -580,6 +748,31 @@ impl DeckWorkshop {
             17.0,
             CYAN,
         );
+        draw_rectangle(448.0, 710.0, 217.0, 29.0, INK);
+        draw_rectangle_lines(
+            448.0,
+            710.0,
+            217.0,
+            29.0,
+            1.0,
+            if self.naming { CYAN } else { PANEL_LIGHT },
+        );
+        clipped_text(
+            &format!("{}{}", self.deck_name, if self.dirty() { " *" } else { "" }),
+            455.0,
+            730.0,
+            200.0,
+            16.0,
+            CREAM,
+        );
+        if enabled
+            && Rect::new(448.0, 710.0, 217.0, 29.0).contains(mouse)
+            && is_mouse_button_pressed(MouseButton::Left)
+        {
+            self.naming = true;
+            self.name_selected = true;
+            self.searching = false;
+        }
         if control(
             "NEW",
             Rect::new(675.0, 712.0, 62.0, 26.0),
@@ -588,8 +781,7 @@ impl DeckWorkshop {
             mouse,
             enabled,
         ) {
-            self.deck.cards.clear();
-            self.status = "New draft started. Your saved Quick Fight deck is unchanged.".into();
+            self.request_change(DeckChange::New, records);
         }
         if control(
             "LOAD CLAN SAMPLE",
@@ -602,7 +794,7 @@ impl DeckWorkshop {
             if let Some(clan) = self.filter.clan.as_ref() {
                 self.deck = EditedDeck::sample(clan, records);
                 self.deck_page = 0;
-                self.status = format!("{clan} sample loaded. Edit it, then save for Quick Fight.");
+                self.status = format!("{clan} sample loaded. Edit it, then save your deck.");
             }
         }
         let mut unique = BTreeMap::new();
@@ -688,6 +880,11 @@ impl DeckWorkshop {
                 MUTED,
             );
             if enabled && rect.contains(mouse) {
+                if inspect_requested {
+                    self.selected = Some(*i);
+                    self.detail_scroll = 0;
+                    self.details = true;
+                }
                 if is_mouse_button_pressed(MouseButton::Left) {
                     self.selected = Some(*i);
                 }
@@ -706,7 +903,14 @@ impl DeckWorkshop {
         );
     }
 
-    fn draw_preview(&mut self, records: &[Value], art: &CardArt, mouse: Vec2, enabled: bool) {
+    fn draw_preview(
+        &mut self,
+        records: &[Value],
+        art: &CardArt,
+        mouse: Vec2,
+        enabled: bool,
+        inspect_requested: bool,
+    ) {
         draw_round_panel(1090.0, 114.0, 326.0, 538.0, PANEL, PANEL_LIGHT);
         draw_text("CARD DETAILS", 1106.0, 140.0, 14.0, MUTED);
         let Some(i) = self.selected else {
@@ -716,7 +920,11 @@ impl DeckWorkshop {
         let accent = nation_color(nation(card));
         let image = Rect::new(1165.0, 155.0, 176.0, 256.0);
         thumbnail(card, art, image);
-        if enabled && image.contains(mouse) && is_mouse_button_pressed(MouseButton::Left) {
+        if enabled
+            && image.contains(mouse)
+            && (is_mouse_button_pressed(MouseButton::Left) || inspect_requested)
+        {
+            self.detail_scroll = 0;
             self.details = true;
         }
         draw_wrapped(
@@ -755,13 +963,14 @@ impl DeckWorkshop {
         );
         draw_wrapped(&plain_rules(card), 1106.0, 522.0, 294.0, 12.0, MUTED, 3);
         if control(
-            "READ FULL CARD",
+            "V / MIDDLE CLICK: FULL CARD",
             Rect::new(1110.0, 571.0, 286.0, 25.0),
             false,
             MUTED,
             mouse,
             enabled,
         ) {
+            self.detail_scroll = 0;
             self.details = true;
         }
         let copies = self.deck.copies(i, records);
@@ -789,6 +998,198 @@ impl DeckWorkshop {
                 Ok(()) => format!("Added {}.", field(card, "card_name")),
                 Err(reason) => reason.into(),
             };
+        }
+    }
+
+    fn draw_saved_decks(&mut self, records: &[Value], mouse: Vec2) {
+        draw_rectangle(0.0, 0.0, WIDTH, HEIGHT, Color::new(0.0, 0.0, 0.0, 0.82));
+        draw_round_panel(350.0, 140.0, 740.0, 670.0, INK, CYAN);
+        draw_text("MY DECKS", 378.0, 181.0, 28.0, CREAM);
+        draw_text(
+            "Open, rename in the editor, save, or delete your decks.",
+            378.0,
+            208.0,
+            16.0,
+            MUTED,
+        );
+        let enabled = self.pending_change.is_none();
+        if control(
+            "CLOSE",
+            Rect::new(970.0, 161.0, 95.0, 34.0),
+            false,
+            MUTED,
+            mouse,
+            enabled,
+        ) {
+            self.decks_open = false;
+        }
+        let pages = self.library.decks.len().div_ceil(6).max(1);
+        self.library_page = self.library_page.min(pages - 1);
+        let mut requested = None;
+        for (row, saved) in self
+            .library
+            .decks
+            .iter()
+            .skip(self.library_page * 6)
+            .take(6)
+            .enumerate()
+        {
+            let y = 232.0 + row as f32 * 76.0;
+            draw_round_panel(
+                376.0,
+                y,
+                688.0,
+                67.0,
+                PANEL,
+                if Some(saved.id) == self.editing_id {
+                    CYAN
+                } else {
+                    PANEL_LIGHT
+                },
+            );
+            clipped_text(&saved.name, 390.0, y + 25.0, 420.0, 21.0, CREAM);
+            let clan = saved
+                .deck
+                .cards
+                .first()
+                .map(|i| field(&records[*i], "clan"))
+                .unwrap_or("No clan");
+            let valid = saved.deck.validation(records).is_ok();
+            clipped_text(
+                &format!(
+                    "{}  /  {} cards  /  {}",
+                    clan,
+                    saved.deck.cards.len(),
+                    if valid { "Ready" } else { "Draft" }
+                ),
+                390.0,
+                y + 49.0,
+                450.0,
+                14.0,
+                if valid { GREEN } else { GOLD },
+            );
+            if control(
+                "OPEN",
+                Rect::new(850.0, y + 15.0, 91.0, 36.0),
+                false,
+                CYAN,
+                mouse,
+                enabled,
+            ) {
+                requested = Some(DeckChange::Load(saved.id));
+            }
+            if control(
+                "DELETE",
+                Rect::new(951.0, y + 15.0, 99.0, 36.0),
+                false,
+                RED,
+                mouse,
+                enabled,
+            ) {
+                requested = Some(DeckChange::Delete(saved.id));
+            }
+        }
+        if self.library.decks.is_empty() {
+            draw_centered(
+                "No saved decks yet. Create a deck and press Save Deck.",
+                376.0,
+                360.0,
+                688.0,
+                20.0,
+                MUTED,
+            );
+        }
+        if control(
+            "<",
+            Rect::new(376.0, 709.0, 45.0, 34.0),
+            false,
+            CYAN,
+            mouse,
+            enabled && self.library_page > 0,
+        ) {
+            self.library_page -= 1;
+        }
+        draw_centered(
+            &format!("{} / {}", self.library_page + 1, pages),
+            430.0,
+            733.0,
+            90.0,
+            17.0,
+            MUTED,
+        );
+        if control(
+            ">",
+            Rect::new(529.0, 709.0, 45.0, 34.0),
+            false,
+            CYAN,
+            mouse,
+            enabled && self.library_page + 1 < pages,
+        ) {
+            self.library_page += 1;
+        }
+        if control(
+            "CREATE NEW DECK",
+            Rect::new(850.0, 709.0, 214.0, 34.0),
+            false,
+            GREEN,
+            mouse,
+            enabled,
+        ) {
+            requested = Some(DeckChange::New);
+            self.decks_open = false;
+        }
+        clipped_text(&self.status, 378.0, 784.0, 684.0, 14.0, MUTED);
+        if let Some(change) = requested {
+            self.request_change(change, records);
+        }
+    }
+
+    fn draw_change_confirmation(&mut self, change: DeckChange, records: &[Value], mouse: Vec2) {
+        draw_rectangle(0.0, 0.0, WIDTH, HEIGHT, Color::new(0.0, 0.0, 0.0, 0.78));
+        draw_round_panel(440.0, 350.0, 560.0, 224.0, INK, GOLD);
+        let deleting = matches!(change, DeckChange::Delete(_));
+        draw_centered(
+            if deleting {
+                "DELETE SAVED DECK?"
+            } else {
+                "DISCARD UNSAVED CHANGES?"
+            },
+            460.0,
+            394.0,
+            520.0,
+            25.0,
+            CREAM,
+        );
+        let message = if let DeckChange::Delete(id) = change {
+            self.library
+                .decks
+                .iter()
+                .find(|d| d.id == id)
+                .map(|d| d.name.as_str())
+                .unwrap_or("Deck")
+        } else {
+            "Save your changes first if you want to keep them."
+        };
+        clipped_text(message, 470.0, 435.0, 500.0, 18.0, MUTED);
+        if control(
+            "CANCEL",
+            Rect::new(470.0, 492.0, 240.0, 47.0),
+            false,
+            MUTED,
+            mouse,
+            true,
+        ) {
+            self.pending_change = None;
+        }
+        if control(
+            if deleting { "DELETE" } else { "DISCARD" },
+            Rect::new(730.0, 492.0, 240.0, 47.0),
+            false,
+            RED,
+            mouse,
+            true,
+        ) {
+            self.apply_change(change, records);
         }
     }
 
@@ -847,7 +1248,7 @@ impl DeckWorkshop {
         );
         let validation = self.deck.validation(records);
         clipped_text(
-            validation.err().unwrap_or("Ready for Quick Fight"),
+            validation.err().unwrap_or("Ready to fight"),
             1107.0,
             815.0,
             288.0,
@@ -861,7 +1262,7 @@ impl DeckWorkshop {
             false,
             CYAN,
             mouse,
-            ready,
+            enabled && !self.deck_name.trim().is_empty(),
         );
         let fight = control(
             "SAVE & FIGHT",
@@ -872,12 +1273,23 @@ impl DeckWorkshop {
             ready,
         );
         if save || fight {
-            match self.deck.save(records) {
-                Ok(()) => {
-                    self.saved = Some(EditedDeck {
-                        cards: self.deck.cards.clone(),
-                    });
-                    self.status = "Deck saved for Quick Fight.".into();
+            match self
+                .library
+                .save(self.editing_id, &self.deck_name, &self.deck, records)
+            {
+                Ok(id) => {
+                    self.editing_id = Some(id);
+                    self.deck_name = self.deck_name.trim().into();
+                    self.naming = false;
+                    self.status = format!(
+                        "{} saved{}.",
+                        self.deck_name,
+                        if validation.is_ok() {
+                            ""
+                        } else {
+                            " as a draft"
+                        }
+                    );
                     return fight;
                 }
                 Err(error) => self.status = format!("Could not save deck: {error}"),
@@ -932,7 +1344,7 @@ fn nation_color(nation: &str) -> Color {
     }
 }
 
-fn control(
+pub(super) fn control(
     label: &str,
     rect: Rect,
     active: bool,
@@ -981,7 +1393,7 @@ fn badge(text: &str, x: f32, y: f32, color: Color) {
     draw_centered(text, x, y + 15.0, 33.0, 13.0, color);
 }
 
-fn clipped_text(text: &str, x: f32, y: f32, width: f32, size: f32, color: Color) {
+pub(super) fn clipped_text(text: &str, x: f32, y: f32, width: f32, size: f32, color: Color) {
     let mut result = text.to_owned();
     if measure_text(&result, None, size as u16, 1.0).width > width {
         while measure_text(&format!("{result}..."), None, size as u16, 1.0).width > width
@@ -1037,37 +1449,59 @@ fn plain_rules(card: &Value) -> String {
         .replace("&amp;", "&")
 }
 
-fn draw_details(card: &Value, art: &CardArt) {
-    draw_rectangle(0.0, 0.0, WIDTH, HEIGHT, Color::new(0.0, 0.01, 0.025, 0.94));
-    draw_round_panel(100.0, 98.0, 1240.0, 764.0, PANEL, CYAN);
-    thumbnail(card, art, Rect::new(138.0, 176.0, 310.0, 451.0));
-    draw_wrapped(
+fn draw_details(card: &Value, art: &CardArt, mouse: Vec2, scroll: &mut usize) -> bool {
+    let layout = DetailLayout::new(vec2(WIDTH, HEIGHT));
+    let panel = layout.panel;
+    let column = layout.column;
+    draw_rectangle(0.0, 0.0, WIDTH, HEIGHT, Color::new(0.0, 0.01, 0.025, 0.88));
+    super::card_inspector::draw_card_panel(panel);
+    draw_text("CARD DETAILS", panel.x + 24.0, panel.y + 37.0, 22.0, CYAN);
+    thumbnail(card, art, layout.artwork);
+    clipped_text(
         field(card, "card_name"),
-        475.0,
-        190.0,
-        810.0,
-        28.0,
+        column.x,
+        panel.y + 80.0,
+        column.w,
+        30.0,
         CREAM,
-        2,
     );
-    draw_centered(
+    clipped_text(
         &format!(
-            "{} / {} / Grade {} / Power {} / Shield {}",
-            field(card, "card_number"),
+            "{} / GRADE {} / POWER {} / SHIELD {}",
             field(card, "clan"),
             field(card, "grade"),
             field(card, "power"),
             field(card, "shield")
         ),
-        475.0,
-        268.0,
-        810.0,
+        column.x,
+        panel.y + 109.0,
+        column.w,
         17.0,
-        CYAN,
+        GOLD,
     );
-    draw_wrapped(&plain_rules(card), 487.0, 317.0, 780.0, 18.0, CREAM, 23);
-    draw_wrapped(field(card, "product"), 130.0, 690.0, 325.0, 16.0, MUTED, 3);
-    draw_wrapped(field(card, "flavor"), 130.0, 775.0, 1170.0, 16.0, GOLD, 3);
+    draw_text("PRINTED EFFECTS", column.x, column.y - 16.0, 14.0, CYAN);
+    let rules = printable_rules(field(card, "text"));
+    let rules = if rules.trim().is_empty() || rules.trim() == "-" {
+        "No printed abilities."
+    } else {
+        &rules
+    };
+    draw_printed_rules(rules, layout.rules(28.0), 22.0, scroll, mouse);
+    draw_text(
+        field(card, "card_number"),
+        layout.artwork.x,
+        layout.artwork.bottom() + 22.0,
+        14.0,
+        MUTED,
+    );
+    draw_text(
+        "V / MIDDLE CLICK / ESC: CLOSE",
+        layout.artwork.x,
+        panel.bottom() - 16.0,
+        12.0,
+        MUTED,
+    );
+    control("CLOSE", layout.close, false, CYAN, mouse, true)
 }
 
 fn clan_icons() -> HashMap<&'static str, Texture2D> {

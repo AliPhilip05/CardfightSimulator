@@ -382,5 +382,12 @@
       255
     ],
     "processing": "png"
+  },
+  {
+    "file": "critical-icon.png",
+    "source_url": "https://static.wikia.nocookie.net/cardfight/images/f/fe/Critical_icon.png/revision/latest?format=original",
+    "source_page": "https://cardfight.fandom.com/wiki/File:Critical_icon.png",
+    "processing": "Unchanged transparent PNG download. Runtime uses its alpha mask tinted gold.",
+    "sha256": "edce08cf6055bc046000c665d75d9f3e193044ef2d0d9c2edb990403148c1b69"
   }
 ]

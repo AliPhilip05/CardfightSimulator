@@ -5,6 +5,8 @@ use super::*;
 
 impl App {
     pub(super) fn draw_setup(&mut self) {
+        let inspecting = self.inspector.open;
+        let mut inspect_card = None;
         let Some(game) = self.match_game.as_mut() else {
             return;
         };
@@ -62,7 +64,13 @@ impl App {
                     );
                     let (human, cpu) = game.rps_result.unwrap_or((sign, sign));
                     sign_tile(upper, sign, RED, revealed && cpu == sign, false);
-                    if sign_tile(lower, sign, CYAN, revealed && human == sign, !revealed) {
+                    if sign_tile(
+                        lower,
+                        sign,
+                        CYAN,
+                        revealed && human == sign,
+                        !revealed && !inspecting,
+                    ) {
                         let cpu = RpsChoice::ALL[rand::gen_range(0, 3) as usize];
                         game.play_rps(sign, cpu);
                         self.cpu_continue_at = get_time() + 1.25;
@@ -72,7 +80,8 @@ impl App {
                     match game.player_won_rps {
                         None => "DRAW — TRY AGAIN",
                         Some(true) => "YOU WIN",
-                        Some(false) => "OPPONENT WINS — CHOOSES FIRST",
+                        Some(false) if game.cpu_prefers_first() => "OPPONENT WINS — CHOOSES FIRST",
+                        Some(false) => "OPPONENT WINS — CHOOSES SECOND",
                     }
                 } else {
                     "CHOOSE YOUR HAND"
@@ -85,7 +94,7 @@ impl App {
                     29.0 * scale,
                     GOLD,
                 );
-                if revealed && get_time() >= self.cpu_continue_at {
+                if revealed && !inspecting && get_time() >= self.cpu_continue_at {
                     game.finish_rps_reveal();
                 }
             }
@@ -98,7 +107,9 @@ impl App {
                         360.0 * scale,
                         85.0 * scale,
                     );
-                    if draw_command_button(label, r, if first { CYAN } else { GOLD }, false) {
+                    if draw_command_button(label, r, if first { CYAN } else { GOLD }, false)
+                        && !inspecting
+                    {
                         game.choose_turn_order(first);
                     }
                 }
@@ -161,12 +172,19 @@ impl App {
                         card_h,
                     );
                     draw_card_face(r, card, false, self.card_art.textures());
+                    if !inspecting
+                        && r.contains(mouse_position().into())
+                        && card_inspector::detail_requested()
+                    {
+                        inspect_card = Some(card.clone());
+                    }
                     if selected {
                         draw_rectangle(r.x, r.y, r.w, r.h, Color::from_rgba(5, 12, 20, 100));
                         draw_rectangle_lines(r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0, 3.0, GOLD);
                         draw_centered("RETURN", r.x, r.center().y + 7.0, r.w, 22.0 * scale, GOLD);
                     }
                     if choosing
+                        && !inspecting
                         && r.contains(mouse_position().into())
                         && is_mouse_button_pressed(MouseButton::Left)
                     {
@@ -192,7 +210,7 @@ impl App {
                 } else {
                     "STAND UP, VANGUARD!".into()
                 };
-                if draw_command_button(&label, r, GOLD, true) {
+                if draw_command_button(&label, r, GOLD, true) && !inspecting {
                     if choosing {
                         if game.mulligan(&self.mulligan_selection) {
                             self.mulligan_selection.clear();
@@ -215,6 +233,18 @@ impl App {
                 );
             }
             SetupStage::StandUp | SetupStage::Complete => {}
+        }
+        if inspecting {
+            self.inspector
+                .draw(game, &self.card_records, &self.card_art);
+            if !self.inspector.open {
+                self.cpu_continue_at += self.inspector.paused_for();
+            }
+            return;
+        }
+        if let Some(card) = inspect_card {
+            self.inspector.show(card, None, 0);
+            return;
         }
         if is_key_pressed(KeyCode::Escape) {
             self.screen = Screen::Menu;

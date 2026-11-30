@@ -1,0 +1,154 @@
+"""Regression checks for compiling complete printed skills without dropping clauses."""
+import unittest
+
+from compile_card_effects import compile_skill, printed_skills
+
+
+class PrintedEffectsTests(unittest.TestCase):
+    def test_phantom_blaster_preserves_three_clan_filtered_retirements(self):
+        text = '[ACT](VC):[Counter-Blast 2 & Choose three of your &ltShadow Paladin&gt rear-guards, and retire them] This unit gets [Power] +10000/[Critical] +1 until end of turn.'
+        ability, _ = compile_skill(printed_skills(text)[0], 1)
+        self.assertEqual(ability["cost"], "CB2 & " + " & ".join(["RETIRE CLAN=Shadow Paladin"] * 3))
+        self.assertEqual(ability["effects"], ["POWER SELF 10000", "CRITICAL SELF 1"])
+        self.assertEqual(ability["zones"], ["VC"])
+
+    def test_continuous_and_attack_skills_preserve_timing_and_duration(self):
+        ability, _ = compile_skill('[CONT](VC):If you have a card named "Any soul name" in your soul, this unit gets [Power] +1000.', 0)
+        self.assertEqual(ability["conditions"], ["SOUL_HAS=Any soul name"])
+        self.assertEqual(ability["timing"], "CONT")
+        ability, _ = compile_skill('[AUTO](VC)[Limit-Break 4](This ability is active if you have four or more damage):When this unit attacks a vanguard, this unit gets [Power] +5000 until end of that battle.', 0)
+        self.assertEqual(ability["conditions"], ["DAMAGE>=4", "ATTACK_TARGET_VANGUARD"])
+        self.assertEqual(ability["effects"], ["BATTLE_POWER SELF 5000"])
+
+    def test_rule_type_references_and_nested_reminders_do_not_create_skills(self):
+        text='[ACT](RC):[Soul-Blast 1] Choose a [CONT] of a unit, and remove it. [AUTO]:When this unit is placed on (GC), draw a card.'
+        self.assertEqual(len(printed_skills(text)),2)
+        text='[CONT]:Sentinel (You may only have up to four cards with <br>[CONT]:Sentinel<br> in a deck.)<br>[AUTO]:When this unit is placed on (GC), draw a card.'
+        skills=printed_skills(text)
+        self.assertEqual(len(skills),2)
+        self.assertEqual(compile_skill(skills[0],0)[0]["effects"],["SENTINEL"])
+
+    def test_names_and_keyword_conditions_are_compiled_without_card_specific_dispatch(self):
+        text='[AUTO](RC):When this unit attacks, if you have a vanguard with "Arbitrary archetype" in its card name, this unit gets [Power] +3000 until end of that battle.'
+        ability,_=compile_skill(text,0)
+        self.assertEqual(ability["conditions"],["VG_NAME_CONTAINS=Arbitrary archetype"])
+        text='[AUTO](RC):[Soul-Blast 1] When this unit boosts ([Boost]) a unit named "Arbitrary name", you may pay the cost. If you do, the boosted ([Boost]) unit gets [Power] +5000 until end of that battle.'
+        ability,_=compile_skill(text,0)
+        self.assertEqual(ability["conditions"],["BOOSTED_NAME=Arbitrary name"])
+        self.assertEqual(ability["effects"],["BATTLE_POWER BOOSTED 5000"])
+        self.assertIsNone(compile_skill(text.replace('a unit named','a unit not named'),0)[0])
+
+    def test_guard_clan_cost_and_whole_protection_clause_are_preserved(self):
+        text='[AUTO]:[Choose a <Kagero> from your hand, and discard it] When this unit is placed on (GC), you may pay the cost. If you do, choose one of your <Kagero> that is being attacked, and that unit cannot be hit until end of that battle.'
+        ability,_=compile_skill(text,0)
+        self.assertEqual(ability["timing"],"ON_GUARD")
+        self.assertEqual(ability["zones"],["GC"])
+        self.assertEqual(ability["cost"],"DISCARD CLAN=Kagero")
+        self.assertEqual(ability["effects"],["PREVENT_HIT;CLAN=Kagero"])
+        self.assertTrue(ability["optional"])
+        self.assertIsNone(compile_skill(text+' Draw a card.',0)[0])
+        self.assertIsNone(compile_skill(text+' Perform an unknown action.',0)[0])
+
+    def test_granted_skills_and_multi_target_actions_preserve_their_entire_body(self):
+        import json
+        text="""[ACT](VC):[Counter-Blast 2] This unit gets "[AUTO](VC):When this unit's attack hits a vanguard, choose up to two of your opponent's rear-guards, and retire them." until end of turn."""
+        ability,_=compile_skill(text,0)
+        grant=json.loads(ability["effects"][0].removeprefix("GRANT_SELF_TURN "))
+        self.assertEqual(grant["timing"],"ON_HIT")
+        self.assertEqual(grant["conditions"],["ATTACK_TARGET_VANGUARD"])
+        selection=json.loads(grant["effects"][0].removeprefix("CHOOSE_UNITS "))
+        self.assertEqual(selection["count"],2)
+        self.assertTrue(selection["up_to"])
+        self.assertTrue(selection["opponent"])
+        self.assertEqual(selection["actions"],[{"kind":"retire"}])
+        self.assertIsNone(compile_skill(text.replace('retire them.','retire them. Perform an unknown action.'),0)[0])
+
+    def test_selected_target_delayed_retirement_is_not_a_second_independent_selection(self):
+        import json
+        text='[AUTO](VC/RC):When this unit attacks a vanguard, choose another of your <Great Nature> rear-guards, and you may have that unit get [Power] +4000 until end of turn. If you do, at the beginning of your end phase, retire that unit.'
+        ability,_=compile_skill(text,0)
+        selection=json.loads(ability["effects"][0].removeprefix("CHOOSE_UNITS "))
+        self.assertTrue(selection["other"])
+        self.assertTrue(selection["up_to"])
+        self.assertEqual(selection["actions"],[{"kind":"power","amount":4000},{"kind":"end_turn","draw":0,"retire":True}])
+
+    def test_main_phase_and_independent_actions_keep_their_timing_and_order(self):
+        text='[AUTO](VC):At the beginning of your main phase, [Soul-Charge 1], and this unit gets [Power] +2000 until end of turn.'
+        ability,_=compile_skill(text,0)
+        self.assertEqual(ability["timing"],"MAIN_START")
+        self.assertEqual(ability["conditions"],["OWN_TURN"])
+        self.assertEqual(ability["effects"],["SOUL_CHARGE 1","POWER SELF 2000"])
+        # A requirement does not silently extend into the next independent sentence.
+        text='[AUTO](VC):When this unit attacks, if you have a <Kagero> vanguard, draw a card. This unit gets [Power] +2000 until end of turn.'
+        self.assertIsNone(compile_skill(text,0)[0])
+
+    def test_balanced_costs_preserve_filtered_resources_and_embedded_rest_symbols(self):
+        import json
+        for resource in ['[Counter-Blast 1]-<Kagero>]','[Counter-Blast 1-<Kagero>]']:
+            text='[ACT](RC):'+resource+' This unit gets [Power] +4000 until end of turn.'
+            ability,_=compile_skill(text,0)
+            self.assertEqual(json.loads(ability["cost"].split(' FILTER=')[1]),{"clan":"Kagero"})
+        text='[ACT](RC):[Counter-Blast 1 & [Rest] this unit] This unit gets [Power] +4000 until end of turn.'
+        self.assertEqual(compile_skill(text,0)[0]["cost"],"CB1 & REST SELF")
+        text=text.replace('[Rest] this unit','Rest] this unit')
+        self.assertEqual(compile_skill(text,0)[0]["cost"],"CB1 & REST SELF")
+        self.assertIsNone(compile_skill(text.replace('Rest] this unit','Unknown cost'),0)[0])
+        text='[ACT](VC):[Counter-Blast 1-card with "A & B" in its card name] Draw a card.'
+        ability,_=compile_skill(text,0)
+        self.assertEqual(json.loads(ability["cost"].split(' FILTER=')[1]),{"name_contains":"A & B"})
+
+    def test_catalog_build_has_no_hand_authored_input(self):
+        import tempfile, shutil, json
+        from pathlib import Path
+        from unittest.mock import patch
+        import compile_card_effects as compiler
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "assets").mkdir()
+            shutil.copy2(compiler.ROOT / "assets/official_era_cards.json", root / "assets/official_era_cards.json")
+            with patch.object(compiler, "ROOT", root):
+                generated, report = compiler.build()
+            self.assertEqual(len(json.loads(generated)["cards"]), 1734)
+            audit=json.loads(report)
+            self.assertNotIn("override_cards",audit["summary"])
+            self.assertEqual(len(audit["printings"]),2083)
+            self.assertEqual(sum(len(p["skills"]) for p in audit["printings"]),audit["summary"]["printing_skills"])
+            self.assertEqual(set(json.loads(generated)["printings"]),{p["card_number"] for p in audit["printings"]})
+
+    def test_whole_skill_and_payment_are_required(self):
+        skill = "[ACT](VC/RC):[Counter-Blast 2] This unit gets [Power] +4000 until end of turn."
+        ability, _ = compile_skill(skill, 0)
+        self.assertEqual(ability["cost"], "CB2")
+        self.assertEqual(ability["zones"], ["VC", "RC"])
+        self.assertEqual(compile_skill(skill+" Draw a card.",0)[0]["effects"],["POWER SELF 4000","DRAW 1"])
+        for unsupported in [skill + " Perform an unknown action.", skill.replace("Counter-Blast 2", "Soul-Blast 2 & Unknown cost"), skill.replace("This unit gets", "If you have six cards in soul, this unit gets")]:
+            self.assertIsNone(compile_skill(unsupported, 0)[0])
+
+    def test_granted_skills_stay_inside_the_enclosing_ability(self):
+        text = '[CONT](VC):This unit gets "[AUTO](VC):When this unit attacks, draw a card.".<br>[ACT](RC):[Counter-Blast 1] This unit gets [Power] +1000 until end of turn.'
+        skills = printed_skills(text)
+        self.assertEqual(len(skills), 2)
+        self.assertIsNone(compile_skill(skills[0], 0)[0])
+        self.assertIsNotNone(compile_skill(skills[1], 1)[0])
+
+    def test_forerunner_and_older_ridden_upon_wording_preserve_conditions(self):
+        modern = '[AUTO]:Forerunner (When a unit of the same clan rides this unit, you may call this unit to (RC))'
+        legacy = '[AUTO]:When another &lt;Kagero&gt; rides this unit, you may call this card to a (RC).'
+        ability, _ = compile_skill(modern, 0)
+        self.assertEqual(ability["conditions"], ["RIDING_SAME_CLAN"])
+        ability, _ = compile_skill(printed_skills(legacy)[0], 0)
+        self.assertEqual(ability["conditions"], ["VG_CLAN=Kagero"])
+        self.assertEqual(ability["effects"], ["CALL RIDDEN_SELF"])
+        exclusion = '[AUTO]:When a <Murakumo> not named "Stealth Dragon, Magatsu Breath" rides this unit, you may call this card to (RC).'
+        ability, _ = compile_skill(exclusion, 0)
+        self.assertIn("VG_NOT_NAME=Stealth Dragon, Magatsu Breath", ability["conditions"])
+
+    def test_named_ride_chains_preserve_rider_and_search_names(self):
+        text = '[AUTO]:When a card named "Blaster Javelin" rides this unit, search your deck for up to one card named "Blaster Dark", reveal it to your opponent, put it into your hand, and shuffle your deck.'
+        ability, _ = compile_skill(text, 0)
+        self.assertEqual(ability["conditions"], ["VG_NAME=Blaster Javelin"])
+        self.assertEqual(ability["effects"], ["SEARCH DECK HAND;NAME=Blaster Dark"])
+
+
+if __name__ == "__main__":
+    unittest.main()

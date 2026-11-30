@@ -8,7 +8,7 @@ Source: [src/main.rs](../src/main.rs).
 
 | Function | Responsibility |
 | --- | --- |
-| `application_icon` | Returns embedded 16/32/64 RGBA icon data for direct launches; packaged macOS apps keep the multi-resolution ICNS in Resources. |
+| `application_icon` | Defers macOS icons to the native ICNS installer; supplies embedded 16/32/64 RGBA data on other platforms. |
 | `window_conf` | Returns the window title, initial 1440 × 960 size, resize support, high-DPI configuration, and the custom icon. |
 | `main` | Awaits `App::load`, then draws the application and yields to the next Macroquad frame continuously. |
 
@@ -32,13 +32,17 @@ Source: [src/game/card.rs](../src/game/card.rs).
 | `Card::is_trigger` | Reports whether the card's trigger kind is other than `None`. |
 | `Unit::new` | Creates a standing, unlocked unit with no power or critical bonuses. |
 | `Unit::critical` | Returns base critical one plus the current turn’s critical bonus. |
-| `Unit::power` | Returns printed power plus the current temporary bonus. |
-| `Player::new` | Creates a player with a deck and empty hand, circles, damage, soul, and drop. |
+| `Unit::power` | Returns printed power plus separate turn and battle modifiers. |
+| `Player::new` | Instantiates distinct physical deck copies and empty hand, circles, damage, soul, drop, bind, and check zones. |
 | `Player::draw` | Pops one deck card and marks deck-out when the deck becomes empty, including after its final successful draw. |
 | `Player::draw_to_hand` | Draws one card and puts it into the hand when available. |
 | `Player::grade` | Returns the Vanguard's grade, defaulting to zero when no Vanguard exists. |
 | `Player::face_up_damage` | Counts damage cards that are available as face-up resources. |
 | `Player::vanguard_power` | Returns the Vanguard's effective power, or zero without a Vanguard. |
+| `next_card_id` | Allocates a process-unique physical or field-object identity. |
+| `Card::instantiate` | Copies a definition into a new physical instance. |
+| `Card::art_key` | Returns the exact-printing texture key or legacy name. |
+
 
 ## `src/game/deck.rs`
 
@@ -58,6 +62,7 @@ Source: [src/game/deck.rs](../src/game/deck.rs).
 | `to_trigger` | Converts a JSON record into a trigger `Card` while preserving available printed power and shield. |
 | `leaked` | Allocates a catalog string with static lifetime for the prototype's `Card` representation. |
 | `card_from_record` | Converts an editor catalog record into a playable card with printed stats, trigger type, and supported Limit Break/Break Ride flags. |
+| `restore_profile_deck` | Resolves saved card names and clans against the bundled catalog and restores the playable list from its snapshot. |
 | `prepare_player` | Creates a player, removes a grade-zero starter from the deck into the Vanguard Circle, and draws five opening hand cards. |
 | `find_starter` | Finds a non-trigger grade-zero card in the supplied records. |
 | `find_grade` | Finds a non-trigger card of a requested grade, optionally excluding a printing number. |
@@ -85,8 +90,7 @@ Source: [src/game/deck_editor.rs](../src/game/deck_editor.rs).
 | `EditedDeck::validation` | Checks catalog indices, 50 cards, one clan, named-copy limits, 16 triggers, no more than four Heals, and a normal Grade 0 starter. |
 | `EditedDeck::playable` | Validates, converts selected records into engine cards, and shuffles the list. |
 | `EditedDeck::sample` | Builds a bounded-copy clan recipe with a starter, sixteen triggers, and 14/11/8 units in grades 1/2/3; missing trigger types use other names. |
-| `EditedDeck::save` | Validates and atomically writes printing-number JSON via a temporary file in the platform data folder. |
-| `EditedDeck::load` | Reads the saved file, treats an absent file as no saved deck, and validates its resolved list. |
+| `EditedDeck::load` | Reads and validates the legacy single-deck file for migration when no named collection exists. |
 | `EditedDeck::from_saved_json` | Parses printing-number JSON, resolves every number to its catalog entry, and rejects unavailable or invalid lists. |
 | `saved_deck_path` | Selects macOS Application Support, Windows APPDATA, or Linux XDG/local-share storage. |
 | `tests::catalog` | Reads the bundled catalog for editor tests. |
@@ -96,6 +100,22 @@ Source: [src/game/deck_editor.rs](../src/game/deck_editor.rs).
 | `tests::nation_filter_corrects_spike_brothers_source_errors` | Checks all 44 Spike Brothers printings appear under Dark Zone and none under Zoo. |
 | `tests::saved_decks_round_trip_and_reject_missing_or_invalid_cards` | Checks saved-list round trips and malformed/missing-card rejection, then starts a custom Kagero opening with five hand cards and 44 deck cards. |
 | `tests::samples_validate_and_playable_decks_keep_card_stats` | Validates samples for all 23 clans, their 50 playable cards and sixteen triggers, and rejects an incomplete list. |
+
+## `src/game/deck_library.rs`
+
+Source: [src/game/deck_library.rs](../src/game/deck_library.rs).
+
+| Function | Responsibility |
+| --- | --- |
+| `DeckLibrary::load` | Resolves `decks.json`, decodes its collection, or imports the legacy list without modifying it. |
+| `DeckLibrary::save` | Validates unique names and card references; creates or updates an ID only after persistence succeeds. |
+| `DeckLibrary::delete` | Persists a collection without the requested ID before changing memory. |
+| `DeckLibrary::persist` | Rejects unavailable/protected storage or writes the candidate collection. |
+| `DeckLibrary::write` | Serializes versioned named printing lists through a temporary file and rename. |
+| `DeckLibrary::decode` | Resolves stored printings, enforces schema, bounded names/card counts, and unique IDs/names; accepts drafts. |
+| `tests::catalog` | Loads catalog records for collection tests. |
+| `tests::named_decks_create_update_delete_and_drafts_survive_reload` | Exercises real temporary-file create/update/delete, names, drafts, and empty collection persistence. |
+| `tests::bad_storage_and_failed_writes_do_not_replace_the_collection` | Rejects unsupported or missing-printing files and verifies failed saves, updates, and deletion leave existing memory unchanged. |
 
 ## `src/game/engine.rs`
 
@@ -110,24 +130,29 @@ Source: [src/game/engine.rs](../src/game/engine.rs).
 | `AttackUnit::can_attack` | Checks that the selected unit is a valid unlocked front-row unit and is standing. |
 | `AttackUnit::can_be_targeted` | Checks that the selection identifies an occupied, unlocked front-row circle. |
 | `AttackUnit::booster` | Returns a standing, unlocked grade-zero/one unit in the aligned booster slot. |
-| `TriggerPart::instruction` | Returns the short instruction for a power, critical, Stand, or Heal choice. |
-| `CheckReveal::new` | Captures a numbered drive/damage draw, checking side, real card, clan eligibility, and Heal/Stand availability before effects resolve. |
+| `TriggerPart::instruction` | Returns the short instruction for a Critical, Draw, Stand, Heal, or power effect. |
+| `CheckReveal::new` | Captures a numbered drive or damage check, the checking side, the card, clan eligibility, and effect availability before resolution. |
 | `PendingAttack::checking_cpu` | Identifies the checking fighter: the attacker for drive checks, the defender for damage checks. |
+| `PendingAttack::trigger_result` | Attaches the checked card, check kind, and checking side to the outcome of one trigger effect. |
 | `PendingAttack::shield` | Sums the shield values of the battle's guardians. |
 | `MatchGame::new` | Builds the two sample decks and five-card hands, then enters rock-paper-scissors setup without taking a turn draw. |
 | `MatchGame::with_player_deck` | Prepares a supplied validated player deck and the chapter CPU deck, then enters the normal RPS/opening sequence. |
+| `MatchGame::with_mirror` | Starts a fight against a frozen style and shuffles the opponent’s deck while preserving its first Vanguard. |
+| `MatchGame::with_fighters` | Initializes the opening sequence from the two decks and optional Mirror policy. |
+| `MatchGame::take_player_choices` | Drains accepted human choices for the app to persist. |
 | `MatchGame::log` | Appends a log entry while retaining only the most recent eight messages. |
 | `MatchGame::stage` | Returns the current Stand/Draw/Ride/Main/Battle/End stage, or none during setup/results. |
 | `MatchGame::ride_options` | Lists same-grade or next-grade hand cards, including triggers when legal, up to grade three. |
 | `MatchGame::call_options` | Lists hand units no higher than the Vanguard’s grade, including trigger units. |
-| `MatchGame::ride` | Validates before consuming the hand card, moves the previous Vanguard into soul, applies the simplified Break Ride effect, and enters Main. |
+| `MatchGame::ride` | Validates before consuming the hand card, moves the previous Vanguard into soul through the zone engine, queues both ride events, and enters Main. |
 | `MatchGame::skip_ride` | Advances from Ride to Main/Call without replacing the Vanguard. |
 | `MatchGame::call` | Calls a legal hand unit to a rear circle, retiring an existing occupant to drop when overcalling. |
+| `MatchGame::can_move_rear` | Allows occupied, unlocked player rear-guards to move within either side column during active Main, with no pending battle or locked destination. |
+| `MatchGame::move_rear` | Validates and moves/swaps existing units, preserves state, logs the action, and returns success without calling or retiring. |
 | `MatchGame::begin_battle` | Enters Battle from Main only after the starting fighter’s first turn. |
-| `MatchGame::can_limit_break` | Requires Main/Battle phase, no pending attack, a flagged Vanguard, at least four damage, and two face-up damage. |
+| `MatchGame::can_limit_break` | Returns false for the removed prototype action; printed skills use normal ability eligibility. |
 | `MatchGame::can_flip_damage` | Allows manual damage changes only during the player's active phases, without a pending battle or match result. |
 | `MatchGame::flip_damage` | Toggles one valid player damage card's face-up state, logs Counter-Blast or manual restoration, and returns whether a change occurred. |
-| `MatchGame::use_limit_break` | Pays Counter-Blast 2 and applies the prototype's selected Vanguard effect, including named lock/retire variants or a power bonus. |
 | `MatchGame::can_attack` | Requires a later human Battle phase, no pending battle, and an eligible standing front-row unit. |
 | `MatchGame::attack_targets` | Lists occupied, unlocked opposing Vanguard/front rear-guard targets. |
 | `MatchGame::boost_for` | Returns the selected attacker's eligible aligned booster. |
@@ -140,34 +165,34 @@ Source: [src/game/engine.rs](../src/game/engine.rs).
 | `MatchGame::add_player_guardian` | Validates and consumes a hand/intercept source, adds its card to guardians, logs the move, and returns success. |
 | `tests::check_events_number_identical_twin_drive_cards_and_use_the_checking_side` | Checks unique IDs and attacker/defender ownership for identical Twin Drive cards and subsequent damage on both attacking sides. |
 | `tests::rear_guard_attacks_publish_damage_without_a_drive_reveal` | Checks that a rear-guard hit publishes only the defender's damage event. |
-| `MatchGame::resolve_pending_attack` | Advances one visible battle step: reveals checks, pauses for human trigger choices, applies CPU choices, determines hits and critical damage, then closes the battle. Pending choices cannot be bypassed. |
+| `MatchGame::resolve_pending_attack` | Advances one battle step or trigger effect, waits for human choices, and moves the checked card to hand or damage after its effects resolve. |
+| `MatchGame::advance_trigger_effect` | Applies one automatic effect, records why an effect was unavailable, or opens a human choice. |
+| `MatchGame::publish_trigger_result` | Logs the result of one effect and exposes it to the battlefield prompt. |
 | `MatchGame::trigger_decision` | Returns the current required trigger part and revealed card name, if the human must choose. |
 | `MatchGame::trigger_targets` | Lists legal human field targets for the current trigger part. |
-| `MatchGame::choose_trigger_unit` | Validates a trigger target, applies its power/critical/Stand effect, clears that choice, and refreshes battle totals. |
-| `MatchGame::choose_trigger_damage` | Heals a selected existing damage card, including face-down cards, and resumes the pending check. |
+| `MatchGame::choose_trigger_unit` | Validates a target, applies its Critical, Stand, or power effect, confirms the recipient, and refreshes battle totals. |
+| `MatchGame::choose_trigger_damage` | Heals a selected damage card, including a face-down card, and reports the healed card. |
 | `MatchGame::battle_totals` | Recalculates attack plus the current booster’s power, target power, and guardian shield from live unit state. |
 | `MatchGame::refresh_battle_power` | Copies live attack and defense totals into the pending battle for display and decisions. |
-| `MatchGame::can_restand` | Checks for the player's pending Dauntless-style Break Ride restand, a rested Vanguard, sufficient hand cost, and no unresolved attack. |
-| `MatchGame::use_restand` | Pays the three-card discard, stands the Vanguard, clears the one-use restand flag, and logs the action. |
 | `MatchGame::end_turn` | Ends Battle or the first global turn’s Main phase, clears temporary bonuses, unlocks the human rear-guards, increments the global turn, and starts CPU Stand. |
 | `MatchGame::advance_cpu_turn` | Advances one timed CPU stage, drawing exactly once; skips Battle on global turn one and waits during unresolved attacks. |
+| `MatchGame::record_main_choices` | Records the human call count and whether Main presented a legal call opportunity. |
 | `MatchGame::advance_cpu_battle` | Chooses the next CPU attacker, handles the simplified re-stand opportunity, or advances to End. |
+| `MatchGame::advance_mirror_battle` | Runs the next learned attack, handles the supported re-stand, or advances to End. |
+| `MatchGame::open_mirror_attack` | Chooses a legal attack under the learned policy and tracks its position in the turn. |
 | `MatchGame::declare_cpu_attack` | Chooses a CPU attack target based on power and available opposing front units, then opens a boosted/unboosted pending battle. |
 | `MatchGame::open_attack` | Validates attacker/target/booster, rests attacking participants, computes initial battle power, chooses CPU guardians when appropriate, and creates `PendingAttack`. |
 | `MatchGame::start_player_turn` | Increments the global turn and enters human Stand without drawing or readying units ahead of their visible stages. |
 | `MatchGame::advance_player_turn` | Commits standing units after their Stand animation, then draws once at the end of Draw and enters Ride. |
 | `MatchGame::capture_outcome` | Ends the fight at six damage or empty deck after the current check/effects finish, and sends outstanding guardians to drop. |
-| `pay_counter_blast` | Turns the requested number of available face-up damage cards face down, scanning in zone order. |
-| `clear_turn_bonuses` | Clears every field unit’s temporary power and critical at turn boundaries for both fighters. |
-| `trigger_unit_targets` | Lists unlocked field units for power/critical; Stand targets rear-guards only and Heal has no unit targets. |
+| `clear_turn_bonuses` | Clears field power/critical, per-turn usage, and granted Overlord flags at turn boundaries. |
+| `trigger_unit_targets` | Lists unlocked field units for power and Critical, or rested unlocked rear-guards for Stand. Heal and Draw have no unit targets. |
 | `apply_trigger_part` | Adds 5000 power, adds one critical, or stands the selected rear-guard. |
-| `prepare_trigger_check` | Stages the checked card, queues matching-clan power and additional trigger parts, performs Draw’s extra draw, and checks Heal eligibility before the revealed card enters damage. |
+| `prepare_trigger_check` | Stages the checked card and queues a matching-clan trigger's own effect followed by its power assignment. |
 | `ready_player` | Stands field units and clears temporary power bonuses at the start of their turn. |
 | `unlock_rear_guards` | Clears locked state from all rear-guards. |
 | `cpu_ride` | Chooses the highest eligible ride in the CPU hand and moves its previous Vanguard into soul. |
-| `cpu_call` | Calls a high-power playable unit to the first empty rear-guard slot. |
-| `cpu_limit_break` | Pays the CPU's simplified Counter-Blast cost, grants its Vanguard power, and performs the selected Link Joker lock behavior. |
-| `restand_vanguard` | Discards the final three hand cards to drop and stands the Vanguard; callers must validate the cost first. |
+| `cpu_call` | Calls a playable unit into an empty RC and returns its slot for immediate on-place resolution. |
 | `GuardSource::shield` | Computes legal positive shield for a hand guardian or eligible grade-two front-row interceptor that is not the attack target. |
 | `GuardSource::take_card` | Removes a validated hand/interceptor source and returns its card. |
 | `auto_guard` | Selects enough eligible low-shield guardians/interceptors to defend, or passes if their total shield cannot meet the requirement. |
@@ -175,6 +200,7 @@ Source: [src/game/engine.rs](../src/game/engine.rs).
 | `tests::card` | Creates a small Royal Paladin test card with specified grade, power, and shield. |
 | `tests::unit` | Wraps a test card as an optional field unit. |
 | `tests::battle` | Constructs a controlled Battle-phase fixture with predictable nonmatching-clan deck cards. |
+| `tests::mirror_uses_learned_attack_order_from_recorded_player_choices` | Trains on accepted Vanguard attacks, restores the deck, and compares the real Mirror turn with stock CPU play. |
 | `tests::finish_attack` | Advances a bounded staged battle, explicitly selecting legal human trigger targets, until completion. |
 | `tests::flipping_damage_updates_costs_without_moving_or_reordering_cards` | Checks manual flips, automatic cost availability, invalid indices, and preservation of the damage zone. |
 | `tests::damage_cannot_be_manually_changed_during_opponent_turn_battle_or_result` | Rejects resource edits during pending attacks, CPU/finished phases, and completed results. |
@@ -187,9 +213,15 @@ Source: [src/game/engine.rs](../src/game/engine.rs).
 | `tests::stand_allows_another_rear_guard_attack_but_critical_does_not` | Distinguishes standing another attacker from adding critical to the current battle. |
 | `tests::opening_draw_and_first_turn_skip_battle` | Checks the opening draw, blocked first Battle, direct Main-to-End transition, and exactly one next-turn draw. |
 | `tests::normal_calls_include_triggers_and_retire_overcalled_units` | Checks legal trigger calls, overcall retirement, and that an invalid ride preserves the hand. |
+| `tests::rear_moves_work_in_both_directions_of_each_side_column` | Exercises empty-circle moves and returns in both side columns, including first-turn Main. |
+| `tests::rear_swaps_preserve_both_units_and_do_not_call_or_retire` | Checks occupied swaps preserve rested state and bonuses without changing hand, call count, drop, or opponent units. |
+| `tests::rear_moves_reject_invalid_circles_empty_sources_and_locks` | Rejects horizontal/center/out-of-bounds/self moves, empty sources, and either locked endpoint without logging or retiring. |
+| `tests::rear_moves_require_active_main_phase_without_a_pending_battle` | Rejects movement outside Main, after a result, or during an unresolved battle. |
 | `tests::split_critical_power_updates_boost_total_and_expires_at_end` | Checks separate power/critical choices, a triggered booster’s live total, required-choice pauses, two damage checks, and bonus expiry. |
 | `tests::sixth_damage_heal_pauses_cpu_and_can_remove_face_down_damage` | Checks sixth-damage Heal timing, human choice pauses during the CPU turn, and face-down damage removal. |
 | `tests::draw_trigger_adds_one_card_and_stand_cannot_target_vanguard` | Checks Draw’s extra card and default shield, and excludes Vanguard from Stand targets. |
+| `tests::unavailable_stand_and_heal_still_allow_power` | Verifies that an unavailable Stand or Heal effect still advances to a power choice. |
+| `tests::cpu_trigger_publishes_one_recipient_per_step` | Checks that an opponent's Critical and power targets are reported individually. |
 | `tests::damage_power_does_not_cancel_remaining_critical_damage` | Checks damage-trigger defense increases without interrupting the already-determined critical damage count. |
 | `tests::empty_deck_loses_after_the_last_draw_resolves` | Checks deck-out after the final checked card reaches hand and pending battle cleanup. |
 | `tests::rps_ties_replay_and_only_the_winner_chooses_order` | Covers all nine hand pairings, replaying ties and restricting the first/second choice to the winner. |
@@ -197,6 +229,132 @@ Source: [src/game/engine.rs](../src/game/engine.rs).
 | `tests::cpu_going_first_skips_battle_and_human_second_can_attack` | Checks CPU-first setup, first-turn Battle skipping, and the second fighter’s attack eligibility. |
 | `tests::human_stand_precedes_draw_and_cannot_draw_twice` | Checks standing before Draw, exactly one card entering hand, and repeated progression not drawing again. |
 | `tests::locked_rear_guard_unlocks_at_its_owners_end_step` | Keeps a human unit locked across CPU End and unlocks it at the human End. |
+| `MatchGame::prepare_guard` | Defers guard policy until attack/boost skills finish; applies selected physical moves and queues guard skills. |
+| `MatchGame::release_guardians` | Moves every GC card to drop through validated transitions at battle/result cleanup. |
+| `MatchGame::battle_object_present, battle_object_power` | Queries the original field incarnation, excluding replacements. |
+| `tests::cpu_does_not_invent_restand_from_kagero_power_and_three_hand_cards` | Verifies cpu does not invent restand from kagero power and three hand cards. |
+
+
+## `src/game/engine/abilities.rs`
+
+Source: [src/game/engine/abilities.rs](../src/game/engine/abilities.rs).
+
+| Function | Responsibility |
+| --- | --- |
+| `PendingAbility::can_cancel` | Allows cancellation only before any payment or committed effect. |
+| `PendingAbility::instruction` | Describes the offer, payment count, target, or card search. |
+| `MatchGame::set_effect_catalog` | Installs a fixed validated catalog before opening play. |
+| `MatchGame::ability_owner, ability_owner_mut` | Resolves the checking fighter without duplicating rules. |
+| `MatchGame::ability_source_unit_mut` | Returns the live field source, never mistaking a ridden soul card for its new Vanguard. |
+| `MatchGame::definitions` | Gets exact-printing skills, or name aliases for legacy/synthetic cards. |
+| `MatchGame::eligibility, eligibility_for_card` | Checks support, timing, circles, phase, conditions, usage, and full affordability using a live or captured source. |
+| `MatchGame::ability_options` | Lists field skills with readiness or a reason they cannot activate. |
+| `MatchGame::activate_ability, activate_for` | Begins a legal human/CPU ACT without applying its effects early. |
+| `MatchGame::enqueue_on_place` | Queues eligible placement skills without recursively resolving the current skill. |
+| `MatchGame::queue_on_place` | Queues placement skills and begins human or automatic CPU resolution. |
+| `MatchGame::queue_ride_events` | Queues the former Vanguard’s ridden-upon skills and new Vanguard’s on-place skills after riding. |
+| `MatchGame::next_ability` | Revalidates and begins the next queued event. |
+| `MatchGame::begin_ability` | Captures source identity and starts at the optional offer, cost, or effect. |
+| `MatchGame::accept_ability, accept_for` | Accepts an optional skill after rechecking conditions and payment. |
+| `MatchGame::decline_ability` | Declines before commitment and advances the queue. |
+| `MatchGame::can_pay_ability_damage` | Checks whether one damage card can pay the current Counter-Blast. |
+| `MatchGame::pay_ability_damage, pay_damage_for` | Turns a chosen damage card down and advances only after the full cost. |
+| `MatchGame::ability_targets` | Enumerates filtered field targets or unlocked Forerunner destinations. |
+| `MatchGame::choose_ability_target, choose_target_for` | Validates and applies a targeted effect, including calling the actual soul source and handling overcalls. |
+| `MatchGame::ability_card_choices` | Enumerates legal soul/hand payments or filtered deck-search candidates; preserves complete later-cost affordability. |
+| `MatchGame::choose_ability_card, choose_card_for` | Reveals a legal searched card, moves it to hand, then shuffles and continues. |
+| `MatchGame::skip_ability_search` | Chooses zero cards from an up-to-one search. |
+| `MatchGame::finish_search` | Shuffles the checking fighter’s deck and advances the effect cursor. |
+| `MatchGame::commit_ability` | Records once-per-turn use against the actual source field object at commitment. |
+| `MatchGame::pump_ability` | Runs ordered automatic effects and pauses at payment, field targets, or deck-card choices. |
+| `MatchGame::resolve_cpu_abilities` | Accepts, pays, and selects legal CPU choices through the shared pipeline. |
+| `MatchGame::cpu_activated_abilities` | Uses legal CPU ACTs under a once-per-Main policy without imposing an extra card restriction. |
+| `matches_filter` | Checks a card against clan and numeric grade filters. |
+| `empty_queue` | Constructs the private event queue. |
+| `tests::card` | Builds or advances the controlled fixture. |
+| `tests::damage` | Builds or advances the controlled fixture. |
+| `tests::game` | Builds or advances the controlled fixture. |
+| `tests::custom` | Builds or advances the controlled fixture. |
+| `tests::named_ride_chain_searches_wait_for_a_legal_choice_and_allow_choosing_none` | Checks named ride chain searches wait for a legal choice and allow choosing none. |
+| `tests::unimplemented_printed_skills_are_visible_but_never_activate_or_charge` | Checks unimplemented printed skills are visible but never activate or charge. |
+| `tests::every_compiled_forerunner_returns_the_actual_ridden_card_from_soul` | Checks every compiled forerunner returns the actual ridden card from soul. |
+| `tests::ridden_upon_conditions_declining_locked_circles_and_overcalling_are_respected` | Checks ridden upon conditions declining locked circles and overcalling are respected. |
+| `tests::ridden_upon_and_new_vanguard_on_place_resolve_once_in_order_for_both_fighters` | Checks ridden upon and new vanguard on place resolve once in order for both fighters. |
+| `tests::ridden_upon_can_resolve_other_effects_without_returning_the_source` | Checks ridden upon can resolve other effects without returning the source. |
+| `tests::on_place_cb2_flips_two_chosen_cards_before_retirement` | Checks on place cb2 flips two chosen cards before retirement. |
+| `tests::optional_on_place_can_be_declined_or_cancelled_before_any_payment` | Checks optional on place can be declined or cancelled before any payment. |
+| `tests::no_cost_on_place_goes_directly_to_legal_target_then_expires_at_turn_end` | Checks no cost on place goes directly to legal target then expires at turn end. |
+| `tests::unsupported_or_ineligible_placements_do_not_trigger_and_cannot_be_replayed` | Checks unsupported or ineligible placements do not trigger and cannot be replayed. |
+| `tests::act_and_on_place_respect_printed_circles_for_both_fighters_in_every_slot` | Checks act and on place respect printed circles for both fighters in every slot. |
+| `tests::activated_conditions_are_checked_before_spending_and_effects_wait_for_full_cost` | Checks activated conditions are checked before spending and effects wait for full cost. |
+| `tests::free_activated_effect_sequence_and_per_unit_once_limit_follow_a_moved_unit` | Checks free activated effect sequence and per unit once limit follow a moved unit. |
+| `tests::blaster_blade_vanguard_and_rear_placement_use_distinct_grade_filters` | Checks blaster blade vanguard and rear placement use distinct grade filters. |
+| `tests::locked_units_and_out_of_range_damage_are_never_valid_choices` | Checks locked units and out of range damage are never valid choices. |
+| `tests::cpu_on_place_and_activated_skills_use_the_same_payment_pipeline` | Checks cpu on place and activated skills use the same payment pipeline. |
+| `tests::draw_effect_finishes_then_deck_out_is_captured_and_no_queue_survives` | Checks draw effect finishes then deck out is captured and no queue survives. |
+| `tests::multiple_on_place_abilities_resolve_once_in_file_order` | Checks multiple on place abilities resolve once in file order. |
+| `overlord_tests::setup` | Builds or advances the controlled fixture. |
+| `overlord_tests::activate` | Builds or advances the controlled fixture. |
+| `overlord_tests::finish` | Builds or advances the controlled fixture. |
+| `overlord_tests::overlord_cb3_activates_with_three_damage_and_single_drive_restands_after_rear_hit` | Checks overlord cb3 activates with three damage and single drive restands after rear hit. |
+| `overlord_tests::overlord_rear_guard_restands_without_drive_and_a_guarded_attack_does_not_stand` | Checks overlord rear guard restands without drive and a guarded attack does not stand. |
+| `overlord_tests::overlord_rejects_unaffordable_or_battle_phase_activation_without_charging` | Checks overlord rejects unaffordable or battle phase activation without charging. |
+| `MatchGame::card_has_keyword` | Reads printed header keywords without treating a mention in effect text as a keyword. |
+| `MatchGame::guardian_skill_playable, guardian_prevents_hit` | Evaluates guard-skill affordability and target protection for CPU proposals. |
+| `MatchGame::queue_zone_event` | Queues source retirement and GC-placement skills from captured movement events. |
+| `MatchGame::settle_zone_events` | Advances queued callbacks and resolves CPU choices at a checkpoint. |
+| `MatchGame::queue_on_attack, queue_hit_events, enqueue_event` | Captures attack/boost and original-object hit callbacks once. |
+| `MatchGame::ability_visible_cards` | Exposes a top-N inspected window without making every visible card selectable. |
+| `cost_rear_candidates, retire_costs_payable` | Finds legal complete assignments of rear-guard costs. |
+| `discard_costs_payable, assign` | Reserves distinct hand cards for the full filtered discard cost. |
+| `tests::acorn_master_moves_itself_to_soul_then_searches_only_the_revealed_top_five` | Verifies acorn master moves itself to soul then searches only the revealed top five. |
+| `tests::queued_skill_retains_last_known_source_after_a_prior_skill_retires_it` | Verifies queued skill retains last known source after a prior skill retires it. |
+| `tests::name_archetype_and_live_rear_count_conditions_are_enforced` | Verifies name archetype and live rear count conditions are enforced. |
+| `tests::keyword_presence_and_different_clan_rules_use_current_unlocked_units` | Verifies keyword presence and different clan rules use current unlocked units. |
+| `tests::more_rears_condition_counts_both_sides_and_excludes_locked_cards` | Verifies more rears condition counts both sides and excludes locked cards. |
+| `tests::boost_and_boosted_events_add_only_battle_power_and_obey_clans` | Verifies boost and boosted events add only battle power and obey clans. |
+| `tests::named_boost_cost_is_paid_before_bonus_and_nonmatching_units_do_not_trigger_it` | Verifies named boost cost is paid before bonus and nonmatching units do not trigger it. |
+| `tests::on_hit_waits_for_payment_and_queues_once_after_battle_damage` | Verifies on hit waits for payment and queues once after battle damage. |
+| `tests::leaving_and_returning_to_the_same_circle_does_not_resume_an_old_attack` | Verifies leaving and returning to the same circle does not resume an old attack. |
+| `tests::filtered_discard_assignment_reassigns_overlaps_and_handles_large_unpayable_costs` | Verifies filtered discard assignment reassigns overlaps and handles large unpayable costs. |
+| `tests::generic_discard_cannot_consume_the_only_card_for_a_later_filtered_cost` | Verifies generic discard cannot consume the only card for a later filtered cost. |
+| `tests::every_compiled_perfect_guard_pays_matching_discard_and_protects_only_that_battle` | Verifies every compiled perfect guard pays matching discard and protects only that battle. |
+| `tests::guardian_cannot_discard_itself_and_declining_does_not_grant_protection` | Verifies guardian cannot discard itself and declining does not grant protection. |
+| `tests::attack_skills_resolve_before_cpu_chooses_guardians` | Verifies attack skills resolve before cpu chooses guardians. |
+| `tests::attack_skill_waits_for_payment_and_battle_bonus_expires_after_close` | Verifies attack skill waits for payment and battle bonus expires after close. |
+| `tests::attack_limit_break_respects_damage_target_circle_and_cpu_payment` | Verifies attack limit break respects damage target circle and cpu payment. |
+| `tests::restraint_can_be_paid_off_for_the_turn_and_returns_at_turn_end` | Verifies restraint can be paid off for the turn and returns at turn end. |
+| `tests::continuous_power_tracks_soul_rears_locks_and_owner_turn_in_live_battles` | Verifies continuous power tracks soul rears locks and owner turn in live battles. |
+| `tests::lord_restraint_and_no_boost_rules_are_enforced_for_both_fighters` | Verifies lord restraint and no boost rules are enforced for both fighters. |
+| `tests::phantom_blaster_dragon_pays_cb2_and_three_shadow_rears_before_power_and_critical` | Verifies phantom blaster dragon pays cb2 and three shadow rears before power and critical. |
+| `tests::phantom_blaster_dragon_rejects_unaffordable_wrong_circle_and_wrong_phase_without_payment` | Verifies phantom blaster dragon rejects unaffordable wrong circle and wrong phase without payment. |
+| `tests::phantom_blaster_dragon_cpu_uses_the_same_filtered_cost_pipeline` | Verifies phantom blaster dragon cpu uses the same filtered cost pipeline. |
+| `tests::discard_effect_chooses_a_hand_card_and_never_discards_from_the_deck` | Verifies discard effect chooses a hand card and never discards from the deck. |
+| `tests::conroe_retires_before_search_and_respects_clan_and_grade_filters` | Verifies conroe retires before search and respects clan and grade filters. |
+| `tests::retirement_choices_preserve_later_costs_and_cpu_pays_the_same_pipeline` | Verifies retirement choices preserve later costs and cpu pays the same pipeline. |
+| `tests::composite_costs_require_full_payment_and_move_selected_cards_to_drop` | Verifies composite costs require full payment and move selected cards to drop. |
+| `tests::unaffordable_costs_never_spend_and_rest_requires_standing` | Verifies unaffordable costs never spend and rest requires standing. |
+| `tests::retire_costs_exclude_vanguards_locked_units_and_self_when_another_is_required` | Verifies retire costs exclude vanguards locked units and self when another is required. |
+| `tests::retire_and_rest_effects_apply_without_ever_targeting_a_vanguard` | Verifies retire and rest effects apply without ever targeting a vanguard. |
+
+
+## `src/game/engine/zones.rs`
+
+Source: [src/game/engine/zones.rs](../src/game/engine/zones.rs).
+
+| Function | Responsibility |
+| --- | --- |
+| `MatchGame::replace_vanguard` | Validates both ride identities before moving the old Vanguard to soul and the hand card to VC. |
+| `MatchGame::draw_to_zone` | Moves the deck's top physical card to its destination and updates deck-out. |
+| `MatchGame::card_locations, locate_card` | Finds owning zones and rejects ambiguous/duplicated physical identities; display snapshots do not own cards. |
+| `MatchGame::move_card` | Validates source, ownership, locked/occupied circles and special placements before moving, logging, and dispatching events. |
+| `MatchGame::zone_events` | Exposes the transition log to conservation/regression tests. |
+| `tests::physical_copies_are_distinct_and_moves_preserve_identity_with_ordered_events` | Verifies physical copies are distinct and moves preserve identity with ordered events. |
+| `tests::a_duplicate_identity_on_the_other_side_cannot_bypass_movement_validation` | Verifies a duplicate identity on the other side cannot bypass movement validation. |
+| `tests::invalid_transitions_are_atomic_and_do_not_retire_vanguards_or_locked_units` | Verifies invalid transitions are atomic and do not retire vanguards or locked units. |
+| `tests::overcall_retirement_uses_departed_source_and_searches_after_accepting_its_cost` | Verifies overcall retirement uses departed source and searches after accepting its cost. |
+| `tests::invalid_ride_identity_does_not_move_the_existing_vanguard` | Verifies invalid ride identity does not move the existing vanguard. |
+
 
 ## `src/game/engine/opening.rs`
 
@@ -207,6 +365,7 @@ Source: [src/game/engine/opening.rs](../src/game/engine/opening.rs).
 | `RpsChoice::label` | Returns ROCK, PAPER, or SCISSORS for the opening choice. |
 | `RpsChoice::beats` | Compares two hands using the three winning rock-paper-scissors pairs. |
 | `MatchGame::play_rps` | Accepts one human/CPU hand pair in the correct setup stage and records a tie or winner for the reveal. |
+| `MatchGame::cpu_prefers_first` | Returns the stock first-player preference or the one learned from recorded winner decisions. |
 | `MatchGame::finish_rps_reveal` | Replays ties, offers the human winner turn order, or applies the CPU winner’s policy of choosing first. |
 | `MatchGame::choose_turn_order` | Allows the human RPS winner to choose first or second, then enters Mulligan. |
 | `MatchGame::mulligan` | Validates a single redraw, replaces each opening hand in turn order, logs the CPU redraw count, and enters Hands Ready. |
@@ -216,6 +375,59 @@ Source: [src/game/engine/opening.rs](../src/game/engine/opening.rs).
 | `replace_opening_hand` | Returns selected cards to the deck bottom, draws the same number from the top, then shuffles if any were returned. |
 | `cpu_mulligan` | Keeps one normal unit of each grade one through three and selects other opening cards for replacement. |
 
+## `src/game/profile.rs`
+
+Source: [src/game/profile.rs](../src/game/profile.rs).
+
+| Function | Responsibility |
+| --- | --- |
+| `Circle::from`, `TriggerChoice::from`, `CardTrigger::from`, `Trigger::from` | Translate engine roles and trigger kinds to stored values and convert stored card triggers back for deck restoration. |
+| `CardSnapshot::from` | Captures gameplay stats, flags, name, and clan from a card. |
+| `CardSnapshot::restore` | Rebuilds a playable card using the snapshot and catalog names. |
+| `is_false` | Allows false ability flags to be omitted from stored JSON. |
+| `DeckSnapshot::new` | Identifies the first Vanguard and counts the other cards by exact playable values. |
+| `DeckSnapshot::is_valid` | Checks the starter and the size and counts of a saved deck snapshot. |
+| `DeckSnapshot::restore` | Rebuilds the original 50 cards with the first Vanguard at index zero. |
+| `deck_list_key` | Identifies an exact list independently of its saved name. |
+| `Preference::observe` | Tallies a choice when it represents a meaningful opportunity. |
+| `PlayStyle::observe` | Updates frequencies for the type of human action recorded. |
+| `ProfileData::default` | Sets up an empty profile with the current storage version. |
+| `PlayerProfile::load`, `PlayerProfile::load_from` | Read and validate the local profile or start with an empty history when the file is missing. |
+| `PlayerProfile::begin_match` | Stores the deck snapshot and starts a pending match with a new ID. |
+| `PlayerProfile::record`, `PlayerProfile::finish` | Append an accepted decision or save the final result of a pending match. |
+| `PlayerProfile::pending_match` | Finds a match by ID while its outcome is still unset. |
+| `PlayerProfile::style` | Combines recorded choices from all completed and unfinished matches into policy statistics. |
+| `PlayerProfile::match_counts` | Counts recorded fights, finished fights, and wins. |
+| `PlayerProfile::preferred_decks` | Ranks distinct played lists by custom status, clan usage, list usage, and recency. |
+| `PlayerProfile::save`, `write_atomically` | Serialize to a temporary file and replace the existing profile after a successful write. |
+| `tests::fixture`, `tests::profile_path` | Build a representative snapshot and a separate temporary profile path. |
+| `tests::learns_from_pending_matches_and_preserves_completed_outcomes` | Checks unfinished learning, completed outcomes, ranking and a disk round trip. |
+| `tests::complete_deck_and_starter_survive_snapshot_and_restore` | Confirms copy counts, stats, flags, and first Vanguard survive restoration. |
+| `tests::corrupt_data_is_preserved_when_the_session_falls_back_in_memory` | Checks unreadable history stays intact. |
+| `tests::forced_attack_and_guard_choices_do_not_inflate_preferences` | Checks constrained choices do not count as voluntary bids. |
+| `tests::card_snapshots_keep_exact_printings_but_restore_new_physical_instances` | Verifies card snapshots keep exact printings but restore new physical instances. |
+
+
+## `src/game/engine/personal_ai.rs`
+
+Source: [src/game/engine/personal_ai.rs](../src/game/engine/personal_ai.rs).
+
+| Function | Responsibility |
+| --- | --- |
+| `tendency` | Blends an observed choice frequency with a default when evidence is sparse. |
+| `going_first` | Decide whether to go first or use an affordable supported ability from learned frequencies. |
+| `call_count` | Chooses the Main-step call count from learned preferences. |
+| `mulligan_indices` | Applies grade and trigger redraw preferences to the opponent’s opening hand. |
+| `ride` | Chooses a legal ride using grade and known card preferences. |
+| `call`, `best_call` | Score legal cards and vacant circles under the learned call-count policy; the call wrapper is test-only. |
+| `attack` | Scores standing attackers, legal targets and optional boosters using learned preferences and public power. |
+| `guard` | Chooses whether to guard based on damage context, then selects legal hand or intercept sources. |
+| `trigger_target` | Picks a legal power, critical, or Stand target using check context and field state. |
+| `tests::fighter` | Builds a small fighter for policy tests. |
+| `tests::learned_ride_and_call_preferences_stay_within_legal_grades` | Checks favorite cards and circles still obey card grades. |
+| `tests::historical_tendencies_select_vanguard_first_and_skip_optional_boost` | Checks trained first attack and optional boost preferences. |
+| `tests::guard_tendency_is_contextual_and_preserves_cards_on_a_pass` | Checks learned passes conserve guardians while lethal attacks are defended if possible. |
+
 ## `src/ui.rs`
 
 Source: [src/ui.rs](../src/ui.rs).
@@ -223,18 +435,24 @@ Source: [src/ui.rs](../src/ui.rs).
 | Function | Responsibility |
 | --- | --- |
 | `App::load` | Loads opening artwork/font, renders database/tabletop initialization progress across frames, creates UI state and the card-art resolver, and enters Title. |
-| `App::draw` | Clears the frame, draws applicable ambient effects, and dispatches the active screen; Title input opens Menu. |
-| `App::draw_menu` | Draws the shared opening scene and Story/Quick Fight/Deck Builder buttons; Escape returns to Title. |
-| `App::draw_match_loading` | Renders stage progress, constructs the chapter fight with a saved custom player deck for Quick Fight when available, preloads visible opening art, handles cancellation, and enters Match after completion. |
-| `App::draw_routes` | Draws school choices, applies a selected story route, and starts loading its first chapter. |
-| `App::draw_match` | Sequences setup and timed human/CPU phases, pauses for check cut-ins and trigger/guard decisions, observes numbered reveal events, preloads art, renders live power and card motion, and routes legal controls. |
-| `App::battlefield_highlights` | Highlights legal calls/overcalls, attacks, boosters, guards, trigger targets, and damage cards eligible for Heal. |
+| `App::draw` | Draws the active screen and flushes accepted match decisions after input. |
+| `App::draw_menu` | Draws the opening scene and mode buttons. Choosing Mirror loads the preferred deck and freezes the learned style for the next fight. |
+| `App::draw_match_loading` | Renders stage progress, consumes the selected player deck and constructs a stock or Mirror fight, preloads visible opening art, handles cancellation, and enters Match after completion. |
+| `App::flush_match_history` | Starts recording at the first opening choice, saves queued human decisions and outcomes, and reports storage errors. |
+| `App::draw_routes` | Draws school choices, applies a selected story route, and opens deck selection for its first chapter. |
+| `App::draw_match` | Sequences timed play/checks, pauses for inspection, and renders payment, target, and deck-search choices. |
+| `App::battlefield_highlights` | Highlights legal calls/overcalls, movable rear-guards and their destinations, attacks, boosters, guards, trigger targets, and damage cards eligible for Heal. |
 | `App::apply_match_action` | Handles log/menu without losing selection; clears other transient choices and dispatches the selected engine action. |
-| `App::handle_match_clicks` | Handles rides/calls, resource flips, trigger choices, guardian click/drag input, attack targeting, and tapping an aligned booster to select or toggle it. |
+| `App::handle_match_clicks` | Handles rides/calls, Main-phase rear movement/swaps and cancellation, resource flips, trigger choices, guardian click/drag input, attack targeting, and tapping an aligned booster to select or toggle it. |
 | `App::is_dragging_guard` | Compares the cursor to its recorded guard press and reports whether it moved past the drag threshold. |
 | `App::draw_result` | Presents win/loss, chapter summary/reward, replay/next chapter behavior, and a route back to Menu. |
 | `App::draw_library` | Delegates to the full-window deck workshop and handles its Menu/Quick Fight navigation actions. |
-| `App::start_match` | Clears the old fight, selections, log, and animated power state, then starts staged match loading. |
+| `App::start_match` | Clears the pending deck and opens a fresh required deck picker for any match entry point. |
+| `App::draw_deck_selection` | Dispatches picker actions to Back, the contextual workshop, or loading with selected cards. |
+| `App::match_chapter` | Resolves the current chapter and its school-route rival overrides. |
+| `App::begin_match` | Stores the chosen deck, clears the old fight and transient UI state, then starts staged loading. |
+| `FightMode::label` | Returns the visible mode name for the deck picker. |
+| `mirror_tendencies` | Reports consistent habits backed by at least three recorded opportunities. |
 | `embedded_texture` | Decodes a bundled PNG into a linearly filtered Macroquad texture. |
 | `field_unit_at` | Resolves a screen point to the Vanguard or a rear-guard selection on one side. |
 | `mark_field_unit` | Writes a color highlight into the chosen fighter/circle entry. |
@@ -263,7 +481,7 @@ Source: [src/ui/check_animation.rs](../src/ui/check_animation.rs).
 | `check_ribbon` | Draws repeated English Drive/Damage Check captions, angled metallic backing, accent underline, and moving highlights. |
 | `trigger_color` | Chooses gold Critical, red Draw, blue Stand, or green Heal. |
 | `trigger_title` | Returns the English uppercase trigger name. |
-| `secondary_label` | Describes the eligible secondary effect or explicitly reports an unmet Heal condition, missing Stand target, or no matching clan. |
+| `secondary_label` | Summarizes the trigger's first effect, or explains when a condition or target prevents it from applying. |
 | `draw_trigger` | Animates the trigger burst, brief colored flash, symbol, English announcement, and classic-era +5000 power/effect text. |
 | `trigger_symbol` | Draws scalable Critical, Draw, Stand, and Heal symbols. |
 | `outlined_text` | Draws rotated text with a dark outline for field readability. |
@@ -273,14 +491,33 @@ Source: [src/ui/check_animation.rs](../src/ui/check_animation.rs).
 | `tests::trigger_copy_respects_clan_and_secondary_conditions` | Checks unavailable Heal/no-clan wording and all English trigger labels. |
 | `tests::cutin_identity_uses_the_checking_fighter_not_the_attacker` | Checks default player, rival, custom player, and Reversed-rival identities. |
 
+## `src/ui/trigger_prompt.rs`
+
+Source: [src/ui/trigger_prompt.rs](../src/ui/trigger_prompt.rs).
+
+| Function | Responsibility |
+| --- | --- |
+| `TriggerPrompt::current` | Builds the current trigger selection prompt or the confirmation for the latest resolved effect. |
+| `draw_trigger_prompt` | Draws a field banner with the current effect symbol and selection or result. |
+| `trigger_name` | Returns the display label for the revealed trigger type. |
+| `effect_label` | Returns the action or bonus for one trigger effect. |
+| `trigger_accent` | Supplies a consistent color for an effect and its battlefield marker. |
+| `draw_effect_symbol` | Draws the icon for Critical, Draw, Stand, Heal, or power. |
+
 ## `src/ui/deck_workshop.rs`
 
 Source: [src/ui/deck_workshop.rs](../src/ui/deck_workshop.rs).
 
 | Function | Responsibility |
 | --- | --- |
-| `DeckWorkshop::new` | Loads a saved list or initializes an empty draft and status; embeds the real logo, sleeve, and clan symbols. |
-| `DeckWorkshop::quick_fight_deck` | Converts only the last saved list into a validated shuffled fight deck. |
+| `DeckWorkshop::new` | Loads the named collection (or reports protected storage failure), starts a draft, and embeds workshop art. |
+| `DeckWorkshop::saved_decks` | Exposes saved lists to the match picker. |
+| `DeckWorkshop::clan_icon` | Returns a loaded wiki clan symbol for match deck tiles. |
+| `DeckWorkshop::dirty` | Compares the open draft’s name and cards with its saved ID. |
+| `DeckWorkshop::request_change` | Asks in-app confirmation before deletion or discarding unsaved work; otherwise applies the change. |
+| `DeckWorkshop::apply_change` | Creates drafts, opens named lists, or persists deletion; keeps deleted open cards as a draft. |
+| `DeckWorkshop::draw_saved_decks` | Presents paged saved lists with Ready/Draft status, Open, Delete, and Create controls. |
+| `DeckWorkshop::draw_change_confirmation` | Draws the named-delete or unsaved-discard modal with Cancel and explicit action. |
 | `DeckWorkshop::draw` | Applies a full-viewport logical camera and matching pointer transform, draws the workshop, and restores the default camera. |
 | `DeckWorkshop::draw_content` | Coordinates keyboard/search/modal input, collection filtering, paging, art preload, grouped card rows, panels, status, and navigation actions. |
 | `DeckWorkshop::draw_filters` | Draws nation dividers and clan symbols/names/counts; handles All/nation/clan selection and page reset. |
@@ -296,9 +533,108 @@ Source: [src/ui/deck_workshop.rs](../src/ui/deck_workshop.rs).
 | `clipped_text` | Truncates text to a measured width without splitting UTF-8 characters. |
 | `thumbnail` | Draws cached real card art, with a visible missing-image fallback. |
 | `plain_rules` | Converts the catalog's line-break and angle-bracket entities into readable preview text. |
-| `draw_details` | Draws the modal full card image, metadata, printed rules, product, and flavor text. |
+| `draw_details` | Uses the shared large-art layout and scrolling printed effects for workshop inspection, with V/middle-click/Close/Escape dismissal. |
 | `clan_icons` | Embeds and decodes all 23 wiki clan-symbol textures. |
 | `tests::grouped_rows_keep_boundaries_and_every_card` | Checks row capacity, clan boundaries, and lossless pagination input. |
+
+## `src/ui/match_decks.rs`
+
+Source: [src/ui/match_decks.rs](../src/ui/match_decks.rs).
+
+| Function | Responsibility |
+| --- | --- |
+| `Choice::playable` | Validates/converts the chosen saved/sample deck or generates the explicitly selected chapter deck. |
+| `MatchDeckPicker::new` | Chooses the initial tab based on saved-list availability, with no deck preselected. |
+| `MatchDeckPicker::draw` | Applies the full-viewport logical camera and pointer transform, then restores the default camera. |
+| `MatchDeckPicker::draw_content` | Draws paged saved/starter tiles, clan icons, draft feedback, navigation, and a guarded Start action. |
+| `tests::selected_custom_deck_enters_every_story_chapter_and_drafts_cannot_fight` | Verifies a custom Kagero list replaces each chapter’s player deck while keeping its opponent, opening counts, and invalid-draft rejection. |
+
+## `src/platform.rs`
+
+Source: [src/platform.rs](../src/platform.rs).
+
+| Function | Responsibility |
+| --- | --- |
+| `install_application_icon` | On macOS, initializes an NSImage from embedded ICNS bytes and sets it on NSApplication on the UI thread, retaining all image sizes; no-op on other platforms. |
+| `resource_roots` | Orders and deduplicates executable, macOS Resources, moved Cargo checkout, build-time checkout, and working-directory roots for artwork and effects. |
+| `tests::portable_resources_take_priority_over_checkout_and_working_directory` | Checks portable executable layouts with and without the Windows extension, including paths with spaces. |
+| `tests::mac_bundle_and_moved_cargo_checkout_remain_discoverable` | Preserves Mac Resources and moved Cargo layouts without duplicate roots. |
+
+## `src/game/effects.rs`
+
+Source: [src/game/effects.rs](../src/game/effects.rs).
+
+| Function | Responsibility |
+| --- | --- |
+| `Ability::timing_label` | Formats ACT/AUTO/CONT, including ridden-upon AUTO skills. |
+| `Ability::circle_label` | Formats the configured activation circles for display. |
+| `Ability::cost_label` | Formats the configured Counter-Blast cost or free activation label. |
+| `Ability::summary` | Formats the supported effects for the ability menu. |
+| `EffectCatalog::bundled` | Parses only catalog-generated skills and disabled references. |
+| `EffectCatalog::for_card` | Returns the configured ability list for a card name. |
+| `EffectCatalog::load_runtime` | Uses shared resource roots to load packaged effect definitions independently of the launch directory. |
+| `EffectCatalog::load_from_roots` | Reads the first available effect file, reports malformed edits, and falls back to embedded definitions only when no file exists. |
+| `EffectCatalog::parse` | Validates the schema version and compiles per-card ability definitions. |
+| `compile` | Converts raw timing, circle, phase, conditions, cost, and effect keywords into a typed ability. |
+| `parse_effect` | Parses a supported effect and its target filters, rejecting unknown or inconsistent keywords. |
+| `tests::definition` | Builds a small effect-file fixture for parser and runtime-loading tests. |
+| `tests::relocated_package_effects_override_fallbacks_and_report_invalid_edits` | Checks relocated package definitions take priority and malformed local edits do not silently load fallback data. |
+| `tests::keywords_compile_costs_conditions_and_ordered_effects` | Checks cost variants, typed conditions, effect ordering, and unsupported costs. |
+| `tests::unknown_or_malformed_definitions_fail_closed` | Rejects unknown timings, misspelled filters, and malformed or contradictory keywords. |
+| `tests::bundled_definitions_match_catalog_cards_and_supported_timing` | Checks the bundled definitions name real catalog cards and use supported timing. |
+| `EffectCatalog::for_definition` | Looks up exact printing IDs, fails closed for unknown printings, and uses aliases only when no printing ID exists. |
+| `tests::same_name_printings_resolve_their_own_rules_and_unknown_printings_do_not_fallback` | Verifies same name printings resolve their own rules and unknown printings do not fallback. |
+
+
+## `src/ui/abilities.rs`
+
+Source: [src/ui/abilities.rs](../src/ui/abilities.rs).
+
+| Function | Responsibility |
+| --- | --- |
+| `AbilityMenu::show` | Opens the artwork-first field-card tray and records its pause start. |
+| `AbilityMenu::paused_for` | Returns tray reading time so the match resumes its remaining automatic delay. |
+| `AbilityMenu::draw` | Shows a compact blue-and-gold tray of actual field cards, marks available activation, and opens the hovered card with V/middle-click or a click. |
+| `field_units` | Lists face-up friendly field units, including those without activated skills, while excluding locked cards. |
+| `circle_name` | Names the Vanguard and five rear-guard positions in the tray. |
+| `tests::field_tray_includes_cards_without_activated_skills_and_hides_locked_cards` | Checks that the tray shows inspectable field cards independently of skill eligibility. |
+| `menu_button` | Draws a menu control and returns accepted clicks. |
+| `fitted_text` | Fits a label to its row width. |
+
+## `src/ui/ability_cards.rs`
+
+Source: [src/ui/ability_cards.rs](../src/ui/ability_cards.rs).
+
+| Function | Responsibility |
+| --- | --- |
+| `draw` | Shows matching deck candidates with full art, inspection, pagination, and choosing none. |
+| `control` | Draws an enabled/disabled search control. |
+
+## `src/ui/card_inspector.rs`
+
+Source: [src/ui/card_inspector.rs](../src/ui/card_inspector.rs).
+
+| Function | Responsibility |
+| --- | --- |
+| `detail_requested` | Reads the shared V or middle-mouse detail shortcut. |
+| `preview_image_rect` | Shares the sidebar card's image bounds between drawing and inspection input. |
+| `draw_card_panel` | Draws original dark blue gradients, gold dividers/corner accents, and cyan borders inspired by the 3DS presentation. |
+| `DetailLayout::new` | Fits large uncropped artwork and a separate rules column to the viewport. |
+| `DetailLayout::rules` | Reserves room for contextual skill controls below printed effects. |
+| `draw_printed_rules` | Wraps and scrolls all printed effect paragraphs with wheel/arrow controls and a scrollbar. |
+| `tests::detail_view_keeps_large_uncropped_art_and_rules_inside_resized_windows` | Checks artwork size, aspect ratio, and non-overlapping in-bounds content at common window sizes. |
+| `CardInspector::show` | Opens an uncropped full-card view and remembers its field source and selected skill. |
+| `CardInspector::paused_for` | Returns elapsed inspection time for resuming automatic pacing. |
+| `CardInspector::preview` | Draws the stable hover preview. |
+| `CardInspector::preview_at` | Returns the visible sidebar card only when the pointer is over its artwork. |
+| `CardInspector::draw` | Renders full art, scrollable rules, skill selection, readiness, and explicit activation. |
+| `card_at` | Returns only inspectable hand, field, or face-up damage cards; keeps hidden opposing cards hidden. |
+| `printable_rules` | Retains printed paragraphs while decoding entities and stripping HTML. |
+| `wrap_lines` | Wraps readable rules to the available width. |
+| `control` | Draws inspection controls. |
+| `label` | Fits one label to its available width. |
+| `tests::inspection_hit_testing_never_reveals_locked_units_or_face_down_damage` | Checks that inspection never exposes hidden damage or locked cards. |
+| `tests::readable_rules_keep_ability_breaks_and_clan_names` | Checks paragraph and clan-name formatting. |
 
 ## `src/ui/presentation.rs`
 
@@ -338,6 +674,7 @@ Source: [src/ui/art.rs](../src/ui/art.rs).
 | `artwork_roots` | Finds distinct valid install/app-resource/Cargo-project/working-directory roots containing card assets. |
 | `normalize_card_name` | Removes non-alphanumeric characters and lowercases card names for artwork lookup. |
 | `tests::local_card_art_decodes_with_an_unrelated_working_directory` | Confirms that bundled card art can load through the project root without relying on the launch directory. |
+| `tests::relocated_portable_package_loads_art_without_the_source_checkout` | Decodes an image from a relocated portable package with no source checkout or relevant working directory. |
 | `tests::missing_printing_can_fall_back_to_another_printing` | Confirms that a missing printing can fall back to another path for the same normalized name. |
 
 ## `src/ui/fighters.rs`
@@ -377,11 +714,14 @@ Source: [src/ui/board.rs](../src/ui/board.rs).
 | `BattlefieldLayout::guardian_at` | Tests both halves of the full Guardian ellipse. |
 | `BattlefieldLayout::label` | Draws a centered, scaled label at a logical position. |
 | `draw_battlefield` | Composes the surface, side zones, damage stacks, circles, field units, soul counts, guardians, and hovered damage preview. |
+| `draw_trigger_target` | Draws a chevron next to a unit eligible for the current trigger effect. |
+| `draw_trigger_recipient` | Animates the latest trigger outcome on the affected unit or damage zone. |
 | `draw_table_surface` | Draws the dark trapezoid arena, green hexagons, and subdued perimeter; no column connector lines. |
 | `draw_attack_path` | Draws a gold direction arrow between the current attacker and target. |
 | `draw_mat_art` | Samples and layers a transparent circle graphic at a field position with the appropriate tint/orientation. |
 | `draw_circle_unit` | Draws a circle's interactive highlight and optional unit card. |
 | `draw_guardians` | Draws a complete green Guardian ring and hit highlight, then distributes the pending battle's guardian cards across it. |
+| `draw_damage` | Draws the sideways stack with manual/Heal/payment interaction flags, eligible highlights, and previews. |
 | `draw_damage_preview` | Places a full upright damage-card face and caption beside its stack, clamped to field bounds. |
 | `draw_sleeve` | Draws a proportionally supplied card-back rectangle, rotating the opponent's normal deck/check view. Sideways damage backs use their own quarter-turn in `draw_damage`. |
 | `draw_side_zones` | Draws metallic Deck/Drop/landscape Trigger frames, deck sleeves/counts, and sideways latest-check art. |
@@ -399,7 +739,7 @@ Source: [src/ui/cards.rs](../src/ui/cards.rs).
 
 | Function | Responsibility |
 | --- | --- |
-| `draw_field_unit` | Draws full card art, grade, live power and critical; smoothly rotates rested units and moves their labels with the rotated bounds during Stand. |
+| `draw_field_unit` | Draws card art and a compact strip containing grade, the transparent critical symbol and total critical count, then animated power. Keeps the strip upright when a card rests or stands. |
 | `draw_guard_card` | Draws a guardian card sideways using the common face renderer. |
 | `draw_card_face` | Draws full card art or a clan/name fallback, preserves quarter-turn geometry when requested, and adds a clan-colored edge. |
 | `draw_clan_art` | Draws a small vector emblem used when a card face is unavailable. |
@@ -415,7 +755,6 @@ Source: [src/ui/cards.rs](../src/ui/cards.rs).
 | `draw_player_hand` | Draws the hand ribbon, playable/guard/selected highlights, captions and shield labels, plus an enlarged hovered card. |
 | `hand_card_caption` | Formats the card name, grade, power and shield summary used by the hand. |
 | `draw_shield_label` | Fits a positive shield indicator within the card's exposed hand segment. |
-| `draw_hand_preview` | Draws a larger upright card preview near the hand panel. |
 | `fit_caption` | Fits a label to available width, truncating with an ellipsis when necessary. |
 | `tests::overlapping_hand_cards_use_the_visible_card_for_input` | Verifies that overlapping hand rectangles choose the exposed/topmost card. |
 | `tests::every_hand_card_remains_reachable_when_the_ribbon_pages` | Verifies access to all hand cards across page ranges. |
@@ -427,12 +766,13 @@ Source: [src/ui/match_flow.rs](../src/ui/match_flow.rs).
 
 | Function | Responsibility |
 | --- | --- |
-| `MatchPrompt::new` | Derives trigger/guard/attack/boost/phase decisions and live power previews; opening Main offers End Turn instead of Battle. |
+| `MatchPrompt::new` | Derives trigger/guard/attack/boost/phase decisions and live power previews; Main explains rear movement/swaps and cancellation, and opening Main offers End Turn instead of Battle. |
 | `MatchPrompt::choice` | Appends an available contextual action with its label and primary-button flag. |
 | `tests::guard_decision_overrides_opponent_waiting_and_blocks_phase_actions` | Checks that a Guard decision replaces the CPU waiting prompt and excludes End Turn. |
 | `tests::boost_prompt_has_both_choices_and_a_cancel` | Checks explicit boost/no-boost/cancel commands and the booster’s power hint. |
 | `tests::empty_ride_hand_offers_an_explicit_next_step` | Checks Skip Ride as the primary action when the hand has no legal ride. |
 | `tests::opening_main_offers_end_turn_instead_of_battle` | Checks that opening Main offers End Turn and no Enter Battle command. |
+| `tests::main_rear_selection_explains_movement_and_offers_cancel` | Checks movement instructions and cancellation, and verifies hand calls keep the overcall retirement prompt. |
 
 ## `src/ui/match_hud.rs`
 
@@ -447,7 +787,7 @@ Source: [src/ui/match_hud.rs](../src/ui/match_hud.rs).
 | `fighter_bar` | Draws a compact corner portrait, fighter name, damage, icon counts, and available Counter-Blast. |
 | `draw_resource_count` | Draws a deck stack or fanned-hand icon alongside its numeric count. |
 | `draw_phase_track` | Draws the floating six-stage list with the active phase enlarged, brightened, and weighted. |
-| `draw_decision_banner` | Shows a short instruction for an active selection or trigger; hides routine phase narration. |
+| `draw_decision_banner` | Shows contextual decisions, including the ability pane with payment progress and targeting instructions. |
 | `PowerDisplay::draw` | Smoothly animates attack and defense-plus-shield meters from live battle or selected-boost totals, fading back to zero after battle. |
 | `draw_action_panel` | Draws only the current decision choices and available abilities, plus compact log/menu controls. |
 | `draw_battle_log` | Draws a sized overlay of recent log entries, emphasizing the latest entry. |
@@ -538,11 +878,9 @@ Source: [scripts/build_branding.py](../scripts/build_branding.py).
 | Function | Responsibility |
 | --- | --- |
 | `artwork` | Reads a credited source image as RGBA. |
-| `fitted` | Fits a source image inside a target size with Lanczos resampling. |
-| `place` | Composites a source layer and optional alpha-derived shadow. |
 | `english_wordmark` | Isolates the English component of the official media-kit mark while omitting its Japanese subtitle. |
-| `app_icon` | Composes the transparent circular 1024 px icon from real character, circle, clan, and wordmark assets. |
-| `game_logo` | Composes the transparent English title mark with era subtitle and clan symbols. |
+| `app_icon` | Center-crops the selected artwork into an 824 px rounded tile with a supersampled alpha mask, 100 px transparent inset, and subtle shadow on a 1024 px canvas for the macOS Dock. |
+| `game_logo` | Preserves the English wordmark at its source pixel resolution; the era subtitle is rendered at runtime. |
 | `export_icons` | Exports PNG sizes, raw runtime RGBA, ICO, Apple iconset, and ICNS. |
 | `manifest` | Records non-AI source provenance, transformations, and input/output checksums. |
 | `main` | Regenerates the complete branding set deterministically. |
@@ -553,4 +891,114 @@ Source: [scripts/build_macos_app.py](../scripts/build_macos_app.py).
 
 | Function | Responsibility |
 | --- | --- |
-| `main` | Builds release/debug on macOS, packages the executable, ICNS and external card cache, writes the application metadata, and reports the resulting app path. |
+| `main` | Builds release/debug on macOS through the shared demo builder, packages the native app/resources with the Cargo version, and reports its path. |
+
+## `scripts/build_demo.py`
+
+Source: [scripts/build_demo.py](../scripts/build_demo.py).
+
+| Function | Responsibility |
+| --- | --- |
+| `project_version` | Reads the package version from Cargo.toml using Python 3.11's TOML parser. |
+| `native_arch` | Reads the Rust host architecture and rejects a conflicting CARGO_BUILD_TARGET. |
+| `build_binary` | Runs a locked release/debug Cargo build and reads the actual executable path from compiler messages. |
+| `copy_resources` | Copies the explicit card cache and catalog-generated rules, removes obsolete override artifacts, and includes attribution/source manifests, and license files without platform metadata or personal saves. |
+| `package_macos` | Writes the app executable, ICNS, resources, PkgInfo, and versioned Info.plist into a supplied bundle directory. |
+| `player_readme` | Creates platform-specific player launch, library, control, save-location, and prototype instructions. |
+| `linux_archive_entry` | Records portable executable/file permissions and removes the build machine's owner/group metadata from tar entries. |
+| `create_archive` | Packages a staged native ZIP/tar.gz with executable permissions and writes a SHA-256 checksum. |
+| `main` | Selects the host platform, builds its native executable, and creates the versioned demo archive. |
+
+## `scripts/test_build_demo.py`
+
+Source: [scripts/test_build_demo.py](../scripts/test_build_demo.py).
+
+| Function | Responsibility |
+| --- | --- |
+| `DemoPackagingTests::setUp` | Creates temporary packaging fixtures with assets, notices, a binary, and files that must be excluded. |
+| `test_windows_zip_includes_executable_assets_notices_and_checksum` | Inspects the ZIP's executable, resources, credits, exclusion rules, and checksum. |
+| `test_linux_tar_preserves_executable_bit` | Checks Linux tar permissions, resource files, and runtime instructions. |
+| `test_mac_bundle_uses_current_version_and_embedded_resources` | Checks the bundle version, executable metadata, effect file, and bundled notices. |
+
+## `scripts/compile_card_effects.py`
+
+Source: [scripts/compile_card_effects.py](../scripts/compile_card_effects.py).
+
+| Function | Responsibility |
+| --- | --- |
+| `printed_skills` | Lexes genuine headers, retaining quoted grants and nested reminders while excluding inline rule-type references. |
+| `quantity` | Converts supported English or numeric quantities into an integer. |
+| `effect_commands` | Compiles whole recognized effect clauses to typed commands. |
+| `ridden_skill` | Recognizes modern/legacy Forerunner and supported ridden-upon conditions/effects. |
+| `compile_skill` | Compiles complete ACT/on-place/ridden-upon text or returns the missing-mechanic reason. |
+| `reference_skill` | Creates a disabled printed-skill reference with source-zone/timing metadata. |
+| `build` | Compiles every catalog card directly from printed text and generates deterministic definitions/report without override inputs. |
+| `main` | Writes generated artifacts or checks that both files are current. |
+
+## `scripts/test_compile_card_effects.py`
+
+Source: [scripts/test_compile_card_effects.py](../scripts/test_compile_card_effects.py).
+
+| Function | Responsibility |
+| --- | --- |
+| `PrintedEffectsTests::test_whole_skill_and_payment_are_required` | Rejects unknown costs, conditional fragments, and ignored trailing effects. |
+| `PrintedEffectsTests::test_granted_skills_stay_inside_the_enclosing_ability` | Keeps quoted AUTO skills inside CONT text. |
+| `PrintedEffectsTests::test_forerunner_and_older_ridden_upon_wording_preserve_conditions` | Checks same-clan, clan-specific, and excluded-rider conditions. |
+| `PrintedEffectsTests::test_named_ride_chains_preserve_rider_and_search_names` | Checks exact rider and searched-card names. |
+
+### Additional cost resolution
+
+| Function | Responsibility |
+| --- | --- |
+| `Cost::label` | Formats Soul-Blast, discard, rest, and retirement payment instructions. |
+| `MatchGame::advance_cost` | Advances to the next cost and begins effects only after every payment. |
+| `MatchGame::ability_choice_card` | Resolves a validated selection against soul, hand, or deck according to the current step. |
+| `tests::composite_costs_require_full_payment_and_move_selected_cards_to_drop` | Checks CB1 + SB4 + discard + rest, no early draw, and cancellation boundaries. |
+| `tests::unaffordable_costs_never_spend_and_rest_requires_standing` | Rejects unaffordable soul/discard/retire costs and resting a rested source. |
+| `tests::retire_costs_exclude_vanguards_locked_units_and_self_when_another_is_required` | Checks legal field retirement and source restrictions. |
+| `tests::retire_and_rest_effects_apply_without_ever_targeting_a_vanguard` | Checks rest and retirement effects followed by draw. |
+| `tests::retirement_choices_preserve_later_costs_and_cpu_pays_the_same_pipeline` | Checks multi-retire selection feasibility and CPU soul/discard/rest/retire payment. |
+| `MatchGame::ability_is_search` | Distinguishes optional deck searching from mandatory payment/discard selection. |
+| `tests::conroe_retires_before_search_and_respects_clan_and_grade_filters` | Checks actual Conroe payment, source retirement, and filtered search. |
+| `tests::discard_effect_chooses_a_hand_card_and_never_discards_from_the_deck` | Checks discard effect selection, source zone, and inability to skip. |
+
+## `src/ui/phase_transition.rs`
+
+Source: [src/ui/phase_transition.rs](../src/ui/phase_transition.rs).
+
+| Function | Responsibility |
+| --- | --- |
+| `PhaseTransition::observe` | Detects a change in turn, fighter, or phase and starts its banner once. |
+| `PhaseTransition::active` | Reports whether the banner still holds gameplay input and progression. |
+| `PhaseTransition::draw` | Draws the centered phase announcement with slide, flash, and fade motion. |
+| `tests::phase_banner_holds_once_and_replays_on_new_turn` | Checks timing, repeated observations, stage and turn changes, and clearing at match end. |
+| `cost_rear_candidates` | Enumerates unlocked own rear-guards matching self/other/clan cost requirements and hypothetical removals. |
+| `retire_costs_payable` | Searches legal assignments across remaining retire costs, preserving future rest/self requirements. |
+| `tests::phantom_blaster_fixture` | Builds BT04/001EN with three legal Shadow rear-guards, one wrong-clan rear, and one locked rear. |
+| `tests::phantom_blaster_dragon_pays_cb2_and_three_shadow_rears_before_power_and_critical` | Checks selected payment, no early bonus, illegal targets, and end-turn expiry. |
+| `tests::phantom_blaster_dragon_rejects_unaffordable_wrong_circle_and_wrong_phase_without_payment` | Rejects insufficient Shadow rears/CB, RC, and Battle activation without spending. |
+| `tests::phantom_blaster_dragon_cpu_uses_the_same_filtered_cost_pipeline` | Checks CPU payment respects printed clan filters. |
+| `PrintedEffectsTests::test_phantom_blaster_preserves_three_clan_filtered_retirements` | Compiles the full printed ACT without dropping its three-unit clan restriction. |
+
+### Catalog-only rules and live evaluation
+
+| Function | Responsibility |
+| --- | --- |
+| `continuous_skill` | Compiles reusable continuous-rule grammar from complete printed skills. |
+| `MatchGame::continuous_effects` | Selects supported, currently applicable continuous rules. |
+| `MatchGame::unit_power` | Evaluates live continuous power plus printed, turn, and battle modifiers. |
+| `MatchGame::boost_power` | Evaluates a legal aligned boost with live power. |
+| `MatchGame::continuous_can_attack` | Applies Lord, Restraint, and target restrictions. |
+| `MatchGame::continuous_can_boost` | Applies no-boost rules. |
+| `MatchGame::enqueue_event` | Queues eligible field-source skills for a recognized timing. |
+| `MatchGame::queue_on_attack` | Queues attack skills and resolves immediate CPU decisions before the battle advances. |
+| `tests::catalog_card` | Reads an actual printed catalog card for regressions. |
+| `tests::finish_normal_battle` | Finishes a bounded battle with no outstanding choices. |
+| `tests::continuous_power_tracks_soul_rears_locks_and_owner_turn_in_live_battles` | Checks live soul/per-rear power, locks, turn conditions, and battle totals. |
+| `tests::lord_restraint_and_no_boost_rules_are_enforced_for_both_fighters` | Rejects illegal attacks/boosts without resting participants. |
+| `tests::attack_skill_waits_for_payment_and_battle_bonus_expires_after_close` | Checks optional costs, guarded resolution, hit totals, and battle duration. |
+| `tests::attack_limit_break_respects_damage_target_circle_and_cpu_payment` | Checks damage threshold, target restriction, and CPU attack payments. |
+| `tests::restraint_can_be_paid_off_for_the_turn_and_returns_at_turn_end` | Checks temporary Restraint suppression and expiry. |
+| `tests::sentinel_limit_combines_different_names_and_printings` | Enforces the shared four-Sentinel deck limit. |
+| `PrintedEffectsTests::test_catalog_build_has_no_hand_authored_input` | Builds with only official catalog data in an isolated directory. |
+| `PrintedEffectsTests::test_continuous_and_attack_skills_preserve_timing_and_duration` | Checks parsed conditions and battle-specific duration. |

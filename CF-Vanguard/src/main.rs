@@ -1,4 +1,10 @@
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
 mod game;
+mod platform;
 mod story;
 mod ui;
 
@@ -6,15 +12,12 @@ use macroquad::prelude::*;
 use ui::App;
 
 fn application_icon() -> Option<macroquad::miniquad::conf::Icon> {
-    // A packaged macOS app has a multi-resolution ICNS; retain that full-quality icon.
+    // Cocoa receives the full multi-resolution ICNS on the UI thread after startup.
     #[cfg(target_os = "macos")]
-    if std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent()?.parent().map(std::path::Path::to_path_buf))
-        .is_some_and(|contents| contents.join("Resources/AppIcon.icns").is_file())
     {
-        return None;
+        None
     }
+    #[cfg(not(target_os = "macos"))]
     Some(macroquad::miniquad::conf::Icon {
         small: *include_bytes!("../assets/branding/app-icon-16.rgba"),
         medium: *include_bytes!("../assets/branding/app-icon-32.rgba"),
@@ -36,6 +39,7 @@ fn window_conf() -> Conf {
 
 #[macroquad::main(window_conf)]
 async fn main() {
+    platform::install_application_icon();
     let mut app = App::load().await;
     loop {
         app.draw();

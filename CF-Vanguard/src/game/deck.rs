@@ -1,7 +1,9 @@
 //! Builds 50-card sample decks from the bundled official-era card catalog.
 
 use super::card::{Card, Player, Trigger};
+use super::profile::DeckSnapshot;
 use serde_json::Value;
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const CARD_DATA: &str = include_str!("../../assets/official_era_cards.json");
@@ -47,16 +49,13 @@ pub fn build_deck(clan: &'static str, boss: &'static str, break_ride: bool) -> V
     if break_ride {
         if let Some(unit) = find_break_ride(&clan_cards, clan) {
             for _ in 0..4 {
-                let mut card = to_unit(unit, clan);
-                card.break_ride = true;
-                card.limit_break = true;
+                let card = to_unit(unit, clan);
                 deck.push(card);
             }
             let boss_card =
                 find_named(&clan_cards, boss).or_else(|| find_grade(&clan_cards, 3, None));
             if let Some(card) = boss_card {
-                let mut card = to_unit(card, clan);
-                card.limit_break = true;
+                let card = to_unit(card, clan);
                 deck.push(card);
             }
         } else {
@@ -84,14 +83,12 @@ fn add_boss_group(deck: &mut Vec<Card>, cards: &[&Value], clan: &'static str, bo
     let boss_card = find_named(cards, boss).or_else(|| find_grade(cards, 3, None));
     if let Some(card) = boss_card {
         for _ in 0..4 {
-            let mut unit = to_unit(card, clan);
-            unit.limit_break = true;
+            let unit = to_unit(card, clan);
             deck.push(unit);
         }
     }
     if let Some(second) = find_grade(cards, 3, boss_card.map(card_number)) {
-        let mut unit = to_unit(second, clan);
-        unit.limit_break = true;
+        let unit = to_unit(second, clan);
         deck.push(unit);
     }
 }
@@ -203,7 +200,7 @@ fn trigger_kind(card: &Value) -> Trigger {
 fn to_unit(card: &Value, clan: &'static str) -> Card {
     let name = leaked(card["card_name"].as_str().unwrap_or("Unknown Card"));
     let actual_clan = leaked(card["clan"].as_str().unwrap_or(clan));
-    Card::unit(
+    let mut result = Card::unit(
         name,
         actual_clan,
         grade(card).unwrap_or(0),
@@ -215,7 +212,12 @@ fn to_unit(card: &Value, clan: &'static str) -> Card {
             .as_str()
             .and_then(|value| value.parse().ok())
             .unwrap_or(0),
-    )
+    );
+    result.definition_id = Some(leaked(card_number(card)));
+    let text = card["text"].as_str().unwrap_or("");
+    result.limit_break = text.contains("Limit-Break");
+    result.break_ride = result.grade == 3 && result.limit_break && text.contains("rides this unit");
+    result
 }
 
 fn to_trigger(card: &Value, clan: &'static str, kind: Trigger) -> Card {
@@ -224,6 +226,7 @@ fn to_trigger(card: &Value, clan: &'static str, kind: Trigger) -> Card {
         leaked(card["clan"].as_str().unwrap_or(clan)),
         kind,
     );
+    result.definition_id = Some(leaked(card_number(card)));
     result.power = card["power"]
         .as_str()
         .and_then(|value| value.parse().ok())
@@ -241,20 +244,39 @@ fn leaked(value: &str) -> &'static str {
 
 /// Converts an editor selection using the same stats as generated decks.
 pub fn card_from_record(record: &Value) -> Card {
-    let mut card = if is_trigger(record) {
+    if is_trigger(record) {
         to_trigger(record, "", trigger_kind(record))
     } else {
         to_unit(record, "")
-    };
-    let text = record["text"].as_str().unwrap_or("");
-    card.limit_break = text.contains("Limit-Break");
-    card.break_ride = matches!(
-        card.name,
-        "Dauntless Drive Dragon"
-            | "Eradicator, Vowing Sword Dragon"
-            | "Star-vader, Infinite Zero Dragon"
-    );
-    card
+    }
+}
+
+/// Uses the bundled catalog for stable names while preserving the played card stats and flags.
+pub fn restore_profile_deck(snapshot: &DeckSnapshot) -> Option<Vec<Card>> {
+    static CATALOG: OnceLock<Value> = OnceLock::new();
+    let catalog = CATALOG.get_or_init(|| serde_json::from_str(CARD_DATA).expect("bundled catalog"));
+    let records = catalog["cards"].as_array()?;
+    if std::iter::once(&snapshot.starter)
+        .chain(snapshot.cards.iter().map(|e| &e.card))
+        .any(|card| {
+            card.definition_id.as_ref().is_some_and(|id| {
+                !records.iter().any(|r| {
+                    r["card_number"].as_str() == Some(id.as_str())
+                        && r["card_name"].as_str() == Some(card.name.as_str())
+                        && r["clan"].as_str() == Some(card.clan.as_str())
+                })
+            })
+        })
+    {
+        return None;
+    }
+    snapshot.restore(|name, clan| {
+        records.iter().find_map(|record| {
+            let record_name = record["card_name"].as_str()?;
+            let record_clan = record["clan"].as_str()?;
+            (record_name == name && record_clan == clan).then_some((record_name, record_clan))
+        })
+    })
 }
 
 pub fn prepare_player(name: impl Into<String>, deck: Vec<Card>) -> Player {

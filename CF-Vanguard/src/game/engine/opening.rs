@@ -1,6 +1,7 @@
 //! Pre-fight choices and a single bottom-return, draw, then shuffle mulligan.
 use super::*;
 use crate::game::deck::shuffle;
+use crate::game::profile::CardSnapshot;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RpsChoice {
@@ -38,6 +39,12 @@ pub enum SetupStage {
 }
 
 impl MatchGame {
+    pub fn cpu_prefers_first(&self) -> bool {
+        self.mirror_style
+            .as_ref()
+            .is_none_or(personal_ai::going_first)
+    }
+
     pub fn play_rps(&mut self, player: RpsChoice, cpu: RpsChoice) -> bool {
         if self.phase != Phase::Setup || self.setup_stage != SetupStage::RockPaperScissors {
             return false;
@@ -55,7 +62,11 @@ impl MatchGame {
             None => SetupStage::RockPaperScissors,
             Some(true) => SetupStage::ChooseOrder,
             Some(false) => {
-                self.player_first = false;
+                self.player_first = !self.cpu_prefers_first();
+                self.player_choices.push(Choice::TurnOrder {
+                    first: self.player_first,
+                    chose: false,
+                });
                 SetupStage::Mulligan
             }
         };
@@ -65,6 +76,8 @@ impl MatchGame {
             return false;
         }
         self.player_first = first;
+        self.player_choices
+            .push(Choice::TurnOrder { first, chose: true });
         self.setup_stage = SetupStage::Mulligan;
         true
     }
@@ -75,7 +88,22 @@ impl MatchGame {
         {
             return false;
         }
-        let cpu_indices = cpu_mulligan(&self.cpu);
+        let mut kept = Vec::new();
+        let mut returned = Vec::new();
+        for (index, card) in self.player.hand.iter().enumerate() {
+            let group = if indices.contains(&index) {
+                &mut returned
+            } else {
+                &mut kept
+            };
+            group.push(CardSnapshot::from(card));
+        }
+        self.player_choices
+            .push(Choice::Mulligan { kept, returned });
+        let cpu_indices = self.mirror_style.as_ref().map_or_else(
+            || cpu_mulligan(&self.cpu),
+            |style| personal_ai::mulligan_indices(&self.cpu, style),
+        );
         if self.player_first {
             replace_opening_hand(&mut self.player, indices);
             replace_opening_hand(&mut self.cpu, &cpu_indices);
@@ -139,7 +167,7 @@ fn replace_opening_hand(player: &mut Player, indices: &[usize]) {
         shuffle(&mut player.deck);
     }
 }
-fn cpu_mulligan(player: &Player) -> Vec<usize> {
+pub(super) fn cpu_mulligan(player: &Player) -> Vec<usize> {
     let mut kept = [false; 4];
     player
         .hand

@@ -269,6 +269,35 @@ pub(super) fn draw_phase_track(game: &MatchGame, rect: Rect) {
 }
 
 pub(super) fn draw_decision_banner(prompt: &MatchPrompt, rect: Rect) {
+    if prompt.tag == "CARD ABILITY" {
+        beveled_panel(rect, CHROME, prompt.accent);
+        draw_text(
+            prompt.step,
+            rect.x + 10.0,
+            rect.y + 19.0,
+            11.0,
+            prompt.accent,
+        );
+        draw_left_lines(
+            &prompt.title,
+            rect.x + 10.0,
+            rect.y + 43.0,
+            rect.w - 20.0,
+            17.0,
+            CREAM,
+            3,
+        );
+        draw_left_lines(
+            &prompt.detail,
+            rect.x + 10.0,
+            rect.y + 101.0,
+            rect.w - 20.0,
+            12.0,
+            MUTED,
+            ((rect.h - 108.0) / 15.0).max(1.0) as usize,
+        );
+        return;
+    }
     // Only decisions need a short instruction. Ordinary phases are explained by the phase list.
     if prompt.tag != "YOUR DECISION"
         || prompt.step.ends_with("PHASE")
@@ -336,7 +365,9 @@ pub(super) fn draw_action_panel(
     let h = if rect.w < 180.0 { 34.0 } else { 42.0 };
     if !prompt.choices.is_empty() {
         draw_text(
-            if game.pending_attack.is_some() {
+            if game.pending_ability.is_some() {
+                "CARD ABILITY"
+            } else if game.pending_attack.is_some() {
                 "BATTLE DECISION"
             } else {
                 "YOUR MOVE"
@@ -359,18 +390,14 @@ pub(super) fn draw_action_panel(
         }
         y += h + 7.0;
     }
-    for (label, enabled, action) in [
-        (
-            "LIMIT BREAK · CB 2",
-            !selecting_attack && game.can_limit_break(),
-            MatchAction::LimitBreak,
-        ),
-        (
-            "RE-STAND · DISCARD 3",
-            !selecting_attack && game.can_restand(),
-            MatchAction::Restand,
-        ),
-    ] {
+    for (label, enabled, action) in [(
+        "FIELD CARDS",
+        !selecting_attack
+            && matches!(game.phase, Phase::Call | Phase::Battle)
+            && game.pending_ability.is_none()
+            && game.pending_attack.is_none(),
+        MatchAction::Abilities,
+    )] {
         if enabled {
             y += 8.0;
             if draw_command_button(label, Rect::new(rect.x, y, rect.w, h), GOLD, false) {
@@ -381,6 +408,7 @@ pub(super) fn draw_action_panel(
     }
     if prompt.choices.is_empty()
         && prompt.tag != "YOUR DECISION"
+        && game.trigger_result.is_none()
         && (game.phase == Phase::Cpu || game.pending_attack.is_some())
     {
         draw_text(

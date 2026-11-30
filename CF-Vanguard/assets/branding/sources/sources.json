@@ -20,5 +20,16 @@
       157
     ],
     "processing": "Unchanged download; branding layout reference, not used as an English title"
+  },
+  {
+    "file": "assets/branding/sources/vanguard-series-icon.jpg",
+    "source_url": "https://m.media-amazon.com/images/M/MV5BNzBkMTRkNDEtNjM0My00ZWIzLWI0N2ItZmZmNGVhZmQ5OTQ5XkEyXkFqcGc@._V1_.jpg",
+    "source_page": "https://www.imdb.com/title/tt26758084/",
+    "sha256": "6b268efeff7b6b0f7c8c5edb75cea89c42e61167bca5b975ea39bc0223f6fe7d",
+    "size": [
+      2560,
+      1920
+    ],
+    "processing": "Unchanged user-selected series image; icon framing is applied only to outputs."
   }
 ]

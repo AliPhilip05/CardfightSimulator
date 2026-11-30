@@ -6,4 +6,8 @@ description = "A visual Cardfight Vanguard prototype inspired by the Limit Break
 
 [dependencies]
 macroquad = "0.4"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc = { package = "objc-rs", version = "0.2.8" }
