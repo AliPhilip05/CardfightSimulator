@@ -4,7 +4,7 @@
 
 A fan-made Rust desktop Cardfight!! Vanguard prototype set in the Limit Break and Break Ride era, inspired by the presentation of *Ride to Victory!!* and *Lock on Victory!!*.
 
-The game includes Story Mode, CPU Quick Fights, and a searchable library of 2,083 era card entries with official card artwork. Fights open with rock-paper-scissors, first/second selection, one mulligan and “Stand up, Vanguard!” The field has floating phases, fighter portraits, live power bars, a complete Guardian Circle and sideways overlapping damage cards. Stand/Draw are visibly paced, and trigger choices pause the battle.
+The game includes Story Mode, CPU Quick Fights, a deck builder with 2,083 era cards, and **Mirror Fight**, a CPU opponent that learns from your locally recorded decks and decisions. Fights open with rock-paper-scissors, first/second selection, one mulligan and “Stand up, Vanguard!” The field has floating phases, fighter portraits, live power bars, a complete Guardian Circle and sideways overlapping damage cards. Stand/Draw are visibly paced, and trigger choices pause the battle.
 
 ## Run
 

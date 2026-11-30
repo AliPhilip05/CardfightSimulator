@@ -1,0 +1,71 @@
+name: Desktop demo builds
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'CF-Vanguard/**'
+      - '.github/workflows/desktop-demo.yml'
+  pull_request:
+    paths:
+      - 'CF-Vanguard/**'
+      - '.github/workflows/desktop-demo.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-latest
+          - name: Linux x64
+            os: ubuntu-22.04
+          - name: macOS Apple Silicon
+            os: macos-15
+          - name: macOS Intel
+            os: macos-15-intel
+    defaults:
+      run:
+        shell: bash
+        working-directory: CF-Vanguard
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt
+          rustup default stable
+      - name: Install Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libx11-dev libxi-dev libgl1-mesa-dev libasound2-dev
+      - name: Check Rust formatting
+        run: cargo fmt --check
+      - name: Test game
+        run: cargo test --locked
+      - name: Test packaging
+        run: python -m unittest discover -s scripts -p 'test_build_demo.py' -v
+      - name: Build native demo archive
+        run: python scripts/build_demo.py
+      - name: Upload demo and checksum
+        uses: actions/upload-artifact@v7
+        with:
+          name: demo-${{ matrix.os }}
+          path: |
+            CF-Vanguard/dist/*.zip
+            CF-Vanguard/dist/*.tar.gz
+            CF-Vanguard/dist/*.sha256
+          if-no-files-found: error
+          compression-level: 0
