@@ -49,3 +49,9 @@ Run `python3 scripts/build_macos_app.py` on macOS for `dist/Cardfight Vanguard.a
 ## Battlefield critical icon
 
 `tabletop/critical-icon.png` is the unchanged 28 × 30 transparent PNG from [Cardfight!! Vanguard Wiki](https://cardfight.fandom.com/wiki/File:Critical_icon.png). Its alpha mask is tinted gold at runtime. Each unlocked unit displays grade, the critical symbol with its total count immediately to the right, and current power in a single horizontal strip. The count includes base critical and temporary bonuses. Source and checksum are recorded in `tabletop/sources.json`.
+
+## Battle power circle
+
+`tabletop/battle-circle.png` is a downloaded 883 × 760 transparent Vanguard magic-circle graphic. The unchanged PNG and checksum are recorded in `tabletop/sources.json`. Runtime colors use its alpha mask. The same texture surrounds attack and defense totals and appears as the guard barrier. [Image source](https://www.clipartmax.com/middle/m2H7H7N4d3d3N4Z5_665kib-900x771-vanguard-circle-cardfight-vanguard-symbol/)
+
+`fonts/BarlowCondensed-Bold.ttf` is Barlow Condensed Bold from [Google Fonts](https://github.com/google/fonts/tree/main/ofl/barlowcondensed). Its SIL Open Font License is bundled as `fonts/BarlowCondensed-OFL.txt`. The battle HUD uses it for attack/defense labels and totals.

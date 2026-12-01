@@ -30,7 +30,7 @@ Source: [src/game/card.rs](../src/game/card.rs).
 | `Card::unit` | Constructs a normal unit with the supplied attributes and no trigger or ability flags. |
 | `Card::trigger` | Creates a grade-zero trigger with default 5000 power; Draw has 5000 shield and the other classic triggers have 10000. |
 | `Card::is_trigger` | Reports whether the card's trigger kind is other than `None`. |
-| `Unit::new` | Creates a standing, unlocked unit with no power or critical bonuses. |
+| `Unit::new` | Creates a fresh standing field object with no modifiers or granted skills. |
 | `Unit::critical` | Returns base critical one plus the current turn’s critical bonus. |
 | `Unit::power` | Returns printed power plus separate turn and battle modifiers. |
 | `Player::new` | Instantiates distinct physical deck copies and empty hand, circles, damage, soul, drop, bind, and check zones. |
@@ -336,7 +336,85 @@ Source: [src/game/engine/abilities.rs](../src/game/engine/abilities.rs).
 | `tests::unaffordable_costs_never_spend_and_rest_requires_standing` | Verifies unaffordable costs never spend and rest requires standing. |
 | `tests::retire_costs_exclude_vanguards_locked_units_and_self_when_another_is_required` | Verifies retire costs exclude vanguards locked units and self when another is required. |
 | `tests::retire_and_rest_effects_apply_without_ever_targeting_a_vanguard` | Verifies retire and rest effects apply without ever targeting a vanguard. |
+| `MatchGame::unit_definitions` | Combines exact-printing rules with all temporary granted copies. |
+| `MatchGame::settle_main_start` | Triggers Main-start once after ride/on-place callbacks finish. |
+| `MatchGame::unit_choice_targets, selection_ready` | Tracks distinct selected field objects and enforces count, optionality, and selectors. |
+| `MatchGame::can_finish_ability_selection, finish_ability_selection, finish_selection_for` | Finishes an optional selection and resolves its ordered actions against the remembered objects. |
+| `MatchGame::find_unit_object` | Finds a current unlocked field incarnation independently of its circle position. |
+| `MatchGame::counter_blast_filter_choice` | Finds a payment assignment preserving full affordability of the remaining damage filters. |
+| `card_filters_payable, assign` | Computes complete matching assignments for overlapping card requirements without factorial search. |
+| `tests::departed_source_can_pay_another_unit_cost_using_its_replacement_circle` | Verifies departed source can pay another unit cost using its replacement circle. |
+| `tests::mandatory_multi_target_effect_selects_as_many_units_as_are_available` | Verifies mandatory multi target effect selects as many units as are available. |
+| `tests::monaka_requires_two_face_up_damage_cards_with_the_printed_name_fragment` | Verifies monaka requires two face up damage cards with the printed name fragment. |
+| `tests::clan_filtered_attack_payments_share_selection_rules_with_the_cpu` | Verifies clan filtered attack payments share selection rules with the cpu. |
+| `tests::mixed_counter_blast_filters_reserve_cards_for_the_complete_remaining_cost` | Verifies mixed counter blast filters reserve cards for the complete remaining cost. |
+| `tests::another_named_rear_guard_cost_cannot_retire_the_source_or_a_nonmatching_unit` | Verifies another named rear guard cost cannot retire the source or a nonmatching unit. |
+| `tests::telescope_rabbit_pays_counter_blast_and_rest_before_buff_and_delayed_retirement` | Verifies telescope rabbit pays counter blast and rest before buff and delayed retirement. |
+| `tests::every_compiled_main_start_printing_charges_once_for_each_fighter_after_ride` | Verifies every compiled main start printing charges once for each fighter after ride. |
+| `tests::main_start_waits_for_the_new_vanguards_on_place_cost_and_effect` | Verifies main start waits for the new vanguards on place cost and effect. |
+| `tests::every_compiled_boost_hit_return_keeps_its_physical_card_and_can_be_declined` | Verifies every compiled boost hit return keeps its physical card and can be declined. |
+| `tests::granted_zone_trigger_uses_last_known_skill_and_does_not_follow_a_returning_card` | Verifies granted zone trigger uses last known skill and does not follow a returning card. |
+| `tests::auto_costs_are_checked_at_resolution_after_earlier_skills_change_resources` | Verifies auto costs are checked at resolution after earlier skills change resources. |
+| `tests::cpu_timed_retirement_resolves_its_printed_callback_before_the_next_turn` | Verifies cpu timed retirement resolves its printed callback before the next turn. |
+| `tests::amber_eclipse_grants_an_additional_hit_skill_and_retires_distinct_selected_rears` | Verifies amber eclipse grants an additional hit skill and retires distinct selected rears. |
+| `tests::unlocking_a_selected_card_does_not_restore_the_old_delayed_retirement_reference` | Verifies unlocking a selected card does not restore the old delayed retirement reference. |
+| `tests::delayed_retirement_survives_its_source_and_does_not_follow_a_returning_card` | Verifies delayed retirement survives its source and does not follow a returning card. |
+| `tests::declining_optional_target_bonus_creates_no_delayed_retirement` | Verifies declining optional target bonus creates no delayed retirement. |
+| `tests::end_phase_waits_for_retirement_callbacks_before_expiring_bonuses_and_changing_turn` | Verifies end phase waits for retirement callbacks before expiring bonuses and changing turn. |
+| `tests::multi_action_effect_keeps_order_and_delayed_draw_belongs_to_its_controller` | Verifies multi action effect keeps order and delayed draw belongs to its controller. |
 
+
+## `src/game/engine/card_actions.rs`
+
+Source: [src/game/engine/card_actions.rs](../src/game/engine/card_actions.rs).
+
+| Function | Responsibility |
+| --- | --- |
+| `CardZone::into, MatchGame::zone_cards` | Maps typed zones to physical cards for costs and effect selections. |
+| `MatchGame::card_move_choices, card_move_costs_payable` | Reserves matching cards for the complete remaining payment and enforces visible damage-card restrictions. |
+| `MatchGame::ability_card_source, ability_card_heading, ability_choice_face_down` | Supplies the selection collection, readable zone heading and hidden-damage presentation state. |
+| `MatchGame::reveal_top_card` | Publishes an explicit trigger-enabled or trigger-disabled reveal with a distinct owning zone. |
+| `MatchGame::finish_ability_reveal` | Transfers the revealed card into damage, clears its reveal marker and resumes the skill. |
+
+## `src/game/engine/continuous.rs`
+
+Source: [src/game/engine/continuous.rs](../src/game/engine/continuous.rs).
+
+| Function | Responsibility |
+| --- | --- |
+| `MatchGame::query_count` | Counts current filtered cards/units, respecting locks, names, face-up damage, rest and source exclusion. |
+| `MatchGame::continuous_ability_view` | Expands currently active continuous grants across their recipients without permanently attaching skills. |
+
+## `src/game/engine/search_calls.rs`
+
+Source: [src/game/engine/search_calls.rs](../src/game/engine/search_calls.rs).
+
+| Function | Responsibility |
+| --- | --- |
+| `MatchGame::prepare_search_call, search_call_window_indices` | Captures physical identities in the inspected deck window and locates them while selecting. |
+| `MatchGame::search_call_targets` | Restricts destinations to unlocked rear circles and honors open-circle requirements. |
+| `MatchGame::call_selected_ability_card` | Overcalls when allowed, transfers the selected card, applies Rest and queues on-place skills. |
+| `MatchGame::finish_search_call, finish_current_search` | Completes shuffle/bottom-deck remainder actions and resumes ordered effects, including choosing none. |
+
+## `src/game/engine/battle_events.rs`
+
+Source: [src/game/engine/battle_events.rs](../src/game/engine/battle_events.rs).
+
+| Function | Responsibility |
+| --- | --- |
+| `MatchGame::enqueue_drive_reveal` | Captures attacker/booster callbacks and reveal predicates before normal check resolution. |
+| `MatchGame::queue_battle_end_events` | Queues callbacks from surviving original attacker, booster and defender objects before battle-duration expiry. |
+
+## `src/game/engine/delayed.rs`
+
+Source: [src/game/engine/delayed.rs](../src/game/engine/delayed.rs).
+
+| Function | Responsibility |
+| --- | --- |
+| `MatchGame::schedule_end_card_move, begin_timed_card_move` | Stores an independent end-turn card selection and resumes it even if the original source has left. |
+| `MatchGame::schedule_end_action` | Stores controller, target object, current turn and deferred actions independently of the original source. |
+| `MatchGame::begin_end_phase` | Starts end processing once and unlocks the active fighter's rear cards. |
+| `MatchGame::resume_end_phase` | Runs due callbacks, pauses for required decisions, then expires turn effects and transfers turn ownership. |
 
 ## `src/game/engine/zones.rs`
 
@@ -584,6 +662,9 @@ Source: [src/game/effects.rs](../src/game/effects.rs).
 | `tests::bundled_definitions_match_catalog_cards_and_supported_timing` | Checks the bundled definitions name real catalog cards and use supported timing. |
 | `EffectCatalog::for_definition` | Looks up exact printing IDs, fails closed for unknown printings, and uses aliases only when no printing ID exists. |
 | `tests::same_name_printings_resolve_their_own_rules_and_unknown_printings_do_not_fallback` | Verifies same name printings resolve their own rules and unknown printings do not fallback. |
+| `split_cost_parts` | Splits combined costs outside quoted JSON/filter text and rejects unbalanced expressions. |
+| `compile_at_depth` | Compiles recursive granted rules with a nesting limit and complete validation. |
+| `tests::structured_choices_and_nested_grants_reject_unknown_or_unsafe_operations` | Verifies structured choices and nested grants reject unknown or unsafe operations. |
 
 
 ## `src/ui/abilities.rs`
@@ -780,7 +861,7 @@ Source: [src/ui/match_hud.rs](../src/ui/match_hud.rs).
 
 | Function | Responsibility |
 | --- | --- |
-| `MatchLayout::new` | Allocates the large field, floating upper-left phase list, corner fighter bars, bottom hand, compact right commands, power meter, and optional log. |
+| `MatchLayout::new` | Allocates the large field, floating upper-left phase list, corner fighter bars, bottom hand, compact right commands and optional log. |
 | `MatchLayout::blocks_field_input` | Prevents clicks on overlay controls or status from selecting a field card underneath. |
 | `draw_match_shell` | Draws quiet dark-green hexagons behind the field and overlays. |
 | `draw_match_hud` | Draws turn ownership/number and fighter bars with the selected official portraits. |
@@ -788,7 +869,7 @@ Source: [src/ui/match_hud.rs](../src/ui/match_hud.rs).
 | `draw_resource_count` | Draws a deck stack or fanned-hand icon alongside its numeric count. |
 | `draw_phase_track` | Draws the floating six-stage list with the active phase enlarged, brightened, and weighted. |
 | `draw_decision_banner` | Shows contextual decisions, including the ability pane with payment progress and targeting instructions. |
-| `PowerDisplay::draw` | Smoothly animates attack and defense-plus-shield meters from live battle or selected-boost totals, fading back to zero after battle. |
+| `PowerDisplay::draw` | Animates attack and defense-plus-shield totals in the upper-right corner, with guard pulses and hit/block feedback. |
 | `draw_action_panel` | Draws only the current decision choices and available abilities, plus compact log/menu controls. |
 | `draw_battle_log` | Draws a sized overlay of recent log entries, emphasizing the latest entry. |
 | `draw_command_button` | Draws a command button's primary/secondary/hover appearance and reports a click. |
@@ -934,6 +1015,12 @@ Source: [scripts/compile_card_effects.py](../scripts/compile_card_effects.py).
 | `reference_skill` | Creates a disabled printed-skill reference with source-zone/timing metadata. |
 | `build` | Compiles every catalog card directly from printed text and generates deterministic definitions/report without override inputs. |
 | `main` | Writes generated artifacts or checks that both files are current. |
+| `unit_choice` | Builds a shared typed selection/action command from printed text. |
+| `action_parts` | Splits independent actions outside quoted grants and reminders. |
+| `payment_parts` | Reads balanced cost brackets and collected resource-icon restriction variants. |
+| `cost_parts` | Separates combined printed costs without splitting quoted name fragments. |
+| `filtered_cost` | Encodes card restrictions as typed JSON filters. |
+
 
 ## `scripts/test_compile_card_effects.py`
 
@@ -1002,3 +1089,56 @@ Source: [src/ui/phase_transition.rs](../src/ui/phase_transition.rs).
 | `tests::sentinel_limit_combines_different_names_and_printings` | Enforces the shared four-Sentinel deck limit. |
 | `PrintedEffectsTests::test_catalog_build_has_no_hand_authored_input` | Builds with only official catalog data in an isolated directory. |
 | `PrintedEffectsTests::test_continuous_and_attack_skills_preserve_timing_and_duration` | Checks parsed conditions and battle-specific duration. |
+
+## Battle effect and phase additions
+
+| Function | Responsibility |
+| --- | --- |
+| `MatchGame::prepare_phase` | Checks phase-entry AUTO callbacks once per fighter, turn, and stage. Blocks normal actions while choices remain. |
+| `MatchGame::stand_phase` | Stands eligible units and queues callbacks for the units that actually stood. |
+| `PendingAttack::outcome` | Exposes the determined hit/cancellation result after the comparison step. |
+| `embedded_mask_texture` | Loads a transparent PNG's alpha mask for recoloring effects at draw time. |
+| `BattlefieldLayout::unit_rect` | Supplies the actual unit bounds used to anchor battle circles. |
+| `PowerDisplay::draw` | Counts attack and defense-plus-shield on upper-right circles and presents guard, hit, and block feedback. |
+
+## `src/ui/effect_animation.rs`
+
+Source: [src/ui/effect_animation.rs](../src/ui/effect_animation.rs).
+
+| Function | Responsibility |
+| --- | --- |
+| `EffectAnimation::observe` | Drains accepted skill events and plays their source-card snapshots in order. |
+| `EffectAnimation::active` | Holds gameplay while the current source-card cut-in is visible. |
+| `EffectAnimation::card_name` | Supplies the current source card for artwork preload. |
+| `EffectAnimation::draw` | Presents the source card, fighter identity, activation label, flash, and fade. |
+
+## `src/game/engine/phase_tests.rs`
+
+Source: [src/game/engine/phase_tests.rs](../src/game/engine/phase_tests.rs).
+
+| Function | Responsibility |
+| --- | --- |
+| `fixture` | Constructs a draw-phase callback fixture with predictable hand/deck state. |
+| `phase_actions_wait_for_callbacks_without_repeating_the_normal_draw` | Checks the callback pause, single activation event, and exactly one normal phase draw. |
+| `declined_callback_has_no_activation_and_does_not_block_normal_draw` | Checks that declining preserves the normal draw without a false cut-in. |
+| `stand_start_bonuses_survive_the_stand_action` | Ensures standing does not erase a start-phase power effect. |
+
+`tests::automatic_effects_keep_each_source_event_in_order` checks that consecutive automatic abilities retain separate source-card presentations and finish in queue order.
+
+`draw_combat_text` centers Barlow Condensed Bold labels and values with a dark shadow for contrast over battle circles.
+
+## Expanded ability helpers
+
+| Module/function | Responsibility |
+| --- | --- |
+| MatchGame::ability_decision_cpu | Separates the current decision maker from the ability controller for opponent-selected units. |
+| MatchGame::ride_ability_card | Performs superior rides and queues old/new ride and placement callbacks. |
+| MatchGame::take_searched_card | Resolves searched destinations or same-zone deck reordering while preserving appropriate identities. |
+| MatchGame::ability_is_top_deck_choice, ability_top_deck_can_bottom | Gives inspection UI explicit top/bottom controls. |
+| watchers.rs: queue_zone_watchers, queue_battle_watchers | Captures filtered global events, including the controller of retirement effects. |
+| watchers.rs: capture_watch_sources | Keeps simultaneous action listeners and granted text from the pre-action field. |
+| watchers.rs: stand_unit, notify_stood | Emits standing events only for an actual state transition. |
+| zone_abilities.rs: bound_zone_ability, zone_ability_options | Binds off-field costs and usage to the physical card's current zone incarnation. |
+| zone_abilities.rs: activate_zone_ability, cpu_zone_activated_abilities | Uses the shared payment/effect machine for non-field ACTs. |
+
+Regression tests cover superior rides, Forerunner, original-source binds, sequential mixed costs, multiple destinations/circles, ordered search remainders, non-trigger reveals, opponent-controlled retirement, retirement cause, same-zone inspection identity, live continuous queries, off-field ACTs, freezing, guard restrictions and attack-step battle-critical expiry.

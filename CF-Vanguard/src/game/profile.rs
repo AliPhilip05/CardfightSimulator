@@ -122,6 +122,8 @@ impl CardSnapshot {
     fn restore(&self, name: &'static str, clan: &'static str) -> Card {
         Card {
             instance_id: crate::game::card::next_card_id(),
+            zone_object_id: crate::game::card::next_card_id(),
+            bound_by: None,
             definition_id: self
                 .definition_id
                 .as_ref()

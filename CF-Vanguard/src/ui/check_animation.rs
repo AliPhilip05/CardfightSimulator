@@ -230,7 +230,9 @@ impl CheckAnimation {
             );
         }
 
-        let title = if reveal.kind == CheckKind::Drive {
+        let title = if !reveal.check_triggers {
+            "CARD REVEAL"
+        } else if reveal.kind == CheckKind::Drive {
             "DRIVE CHECK"
         } else {
             "DAMAGE CHECK"
@@ -246,19 +248,33 @@ impl CheckAnimation {
                 CREAM.with_alpha(alpha),
             );
         }
-        if reveal.card.is_trigger() && time > TRIGGER_START {
+        if reveal.check_triggers
+            && !reveal.triggers_nullified
+            && reveal.card.is_trigger()
+            && time > TRIGGER_START
+        {
             draw_trigger(reveal, frame, scale, time - TRIGGER_START, alpha);
         } else if is_front {
             outlined_text(
-                "TRIGGER CHECK ZONE",
+                if reveal.check_triggers {
+                    "TRIGGER CHECK ZONE"
+                } else {
+                    "EFFECT REVEAL"
+                },
                 vec2(frame.x + frame.w * 0.55, frame.y + frame.h * 0.52),
                 18.0 * scale,
                 -0.04,
                 accent.with_alpha(alpha * 0.8),
             );
-            if !reveal.card.is_trigger() {
+            if reveal.triggers_nullified || !reveal.card.is_trigger() || !reveal.check_triggers {
                 outlined_text(
-                    "NO TRIGGER",
+                    if reveal.triggers_nullified {
+                        "TRIGGER NULLIFIED"
+                    } else if reveal.check_triggers {
+                        "NO TRIGGER"
+                    } else {
+                        "NO TRIGGER CHECK"
+                    },
                     vec2(frame.x + frame.w * 0.55, frame.y + frame.h * 0.61),
                     26.0 * scale,
                     -0.04,
@@ -270,7 +286,7 @@ impl CheckAnimation {
 }
 
 fn duration(reveal: &CheckReveal) -> f64 {
-    if reveal.card.is_trigger() {
+    if reveal.check_triggers && !reveal.triggers_nullified && reveal.card.is_trigger() {
         TRIGGER_SECONDS
     } else {
         NORMAL_SECONDS
@@ -518,6 +534,12 @@ fn trigger_title(trigger: Trigger) -> &'static str {
 }
 
 fn secondary_label(reveal: &CheckReveal) -> &'static str {
+    if reveal.triggers_nullified {
+        return "TRIGGER NULLIFIED";
+    }
+    if !reveal.check_triggers {
+        return "NO TRIGGER CHECK";
+    }
     if !reveal.trigger_active {
         return "NO MATCHING CLAN";
     }
@@ -718,10 +740,21 @@ mod tests {
             cpu: false,
             card: Card::trigger("Repeated card", "Royal Paladin", trigger),
             trigger_active: trigger != Trigger::None,
+            check_triggers: true,
+            triggers_nullified: false,
             secondary_available: true,
         }
     }
 
+    #[test]
+    fn effect_reveals_use_normal_timing_and_never_present_a_trigger_activation() {
+        let mut event = reveal(1, Trigger::Critical);
+        event.check_triggers = false;
+        event.trigger_active = false;
+        event.secondary_available = false;
+        assert_eq!(duration(&event), NORMAL_SECONDS);
+        assert_eq!(secondary_label(&event), "NO TRIGGER CHECK");
+    }
     #[test]
     fn identical_consecutive_checks_replay_once_per_sequence() {
         let mut animation = CheckAnimation::default();

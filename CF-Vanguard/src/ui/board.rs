@@ -38,6 +38,7 @@ pub(super) struct TabletopArt {
     pub aichi_sleeve: Texture2D,
     pub kai_sleeve: Texture2D,
     pub critical_icon: Texture2D,
+    pub battle_circle: Texture2D,
 }
 
 impl TabletopArt {
@@ -130,6 +131,14 @@ impl BattlefieldLayout {
 
     fn guardian_center(&self) -> Vec2 {
         vec2(self.width * 0.5, CENTER_Y)
+    }
+
+    pub(super) fn unit_rect(&self, unit: AttackUnit, cpu: bool) -> Rect {
+        let center = match unit {
+            AttackUnit::Vanguard => self.vanguard_center(cpu),
+            AttackUnit::Rear(slot) => self.rear_center(slot, cpu),
+        };
+        self.rect(center, CARD_SIZE)
     }
 
     pub(super) fn deck_rect(&self, cpu: bool) -> Rect {
@@ -243,6 +252,7 @@ pub(super) fn draw_battlefield(
         let draw_unit = |center, unit: Option<&Unit>, highlight, target| {
             let display_unit = unit.cloned().map(|mut u| {
                 u.power_bonus += game.unit_power(cpu, target) - u.power();
+                u.critical_bonus += game.unit_critical(cpu, target) - u.critical();
                 u
             });
             draw_circle_unit(

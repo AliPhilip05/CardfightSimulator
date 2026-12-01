@@ -985,7 +985,17 @@ impl DeckWorkshop {
             self.deck.remove(i);
             self.status = "Removed a copy from your deck.".into();
         }
-        draw_centered(&format!("{copies} / 4"), 1163.0, 629.0, 66.0, 17.0, CREAM);
+        draw_centered(
+            &format!(
+                "{copies} / {}",
+                crate::game::deck_editor::copy_limit(&records[i])
+            ),
+            1163.0,
+            629.0,
+            66.0,
+            17.0,
+            CREAM,
+        );
         if control(
             "+ ADD",
             Rect::new(1240.0, 607.0, 156.0, 30.0),

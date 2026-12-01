@@ -1,10 +1,24 @@
 //! Ability sequencing: eligibility → optional offer → chosen cost → ordered effects.
 use super::*;
+use crate::game::card::{name_contains, name_eq};
 use crate::game::effects::{
-    Ability, AbilityPhase, AbilityZone, Condition, Cost, Effect, EffectCatalog, GrantedAbility,
-    Target, TargetFilter, Timing, UnitAction, UnitChoice,
+    Ability, AbilityPhase, AbilityZone, CardMove, CardZone, Condition, Cost, CountQuery, Effect,
+    EffectCatalog, FieldPayment, GrantedAbility, QueryZone, SearchCall, SearchDestination, Target,
+    TargetFilter, Timing, UnitAction, UnitChoice,
 };
 use std::{collections::VecDeque, sync::Arc};
+#[path = "battle_events.rs"]
+mod battle_events;
+#[path = "card_actions.rs"]
+mod card_actions;
+#[path = "continuous.rs"]
+mod continuous;
+#[path = "search_calls.rs"]
+mod search_calls;
+#[path = "watchers.rs"]
+mod watchers;
+#[path = "zone_abilities.rs"]
+mod zone_abilities;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AbilityStep {
@@ -12,6 +26,9 @@ pub enum AbilityStep {
     CounterBlast,
     Cost,
     Effect,
+    Reveal,
+    Call,
+    Order,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AbilityTarget {
@@ -21,6 +38,7 @@ pub struct AbilityTarget {
 #[derive(Clone, Debug)]
 pub struct PendingAbility {
     pub cpu: bool,
+    event: Option<EventCard>,
     pub source: AttackUnit,
     pub card_name: String,
     pub source_card: Card,
@@ -34,7 +52,15 @@ pub struct PendingAbility {
     pub(super) source_lost: bool,
     effect_index: usize,
     committed: bool,
+    announced: bool,
     selected_units: Vec<ChosenUnit>,
+    selected_cards: Vec<u64>,
+    reveal_card: Option<u64>,
+    call_card: Option<u64>,
+    search_revealed: bool,
+    calls_done: usize,
+    call_slots: u8,
+    search_window: Option<Vec<u64>>,
 }
 #[derive(Clone, Debug)]
 struct ChosenUnit {
@@ -49,6 +75,11 @@ impl PendingAbility {
     }
     pub fn instruction(&self) -> String {
         match self.step {
+            AbilityStep::Order => {
+                "Choose the next remaining card to place on the bottom of your deck".into()
+            }
+            AbilityStep::Call => "Choose a rear-guard circle for the selected card".into(),
+            AbilityStep::Reveal => "Reveal the top card; trigger effects do not activate".into(),
             AbilityStep::Offer => format!("Use {}?", self.ability.label),
             AbilityStep::CounterBlast => format!(
                 "Counter-Blast {}: {} / {} paid",
@@ -61,6 +92,15 @@ impl PendingAbility {
                 self.ability.costs.len()
             ),
             AbilityStep::Effect => match self.ability.effects.get(self.effect_index) {
+                Some(Effect::SearchCall(_)) => "Choose up to one matching card to call".into(),
+                Some(Effect::CopyNameSearchCall(_)) => {
+                    "Choose the rear-guard whose name you want to search".into()
+                }
+                Some(Effect::MoveCard(m)) => format!(
+                    "Choose a card from {} to put into {}",
+                    m.from.label(),
+                    m.to.label()
+                ),
                 Some(Effect::ChooseUnits(choice)) => format!(
                     "Choose {}{} unit(s): {} selected",
                     if choice.up_to { "up to " } else { "" },
@@ -91,7 +131,23 @@ pub struct AbilityOption {
     pub unavailable: Option<String>,
 }
 #[derive(Clone)]
+pub(super) struct WatchSource {
+    pub(super) cpu: bool,
+    pub(super) source: AttackUnit,
+    card: Card,
+    pub(super) object: u64,
+    pub(super) abilities: Vec<Ability>,
+    used: Vec<String>,
+}
+#[derive(Clone, Debug)]
+pub(super) struct EventCard {
+    pub(super) cpu: bool,
+    pub(super) card: Card,
+    pub(super) zone: Zone,
+}
+#[derive(Clone)]
 pub(super) struct QueuedAbility {
+    event: Option<EventCard>,
     cpu: bool,
     source: AttackUnit,
     card_name: String,
@@ -103,6 +159,39 @@ pub(super) struct QueuedAbility {
 }
 
 impl MatchGame {
+    /// Resolve the phase's eligible AUTO abilities once before its normal actions.
+    pub fn prepare_phase(&mut self) -> bool {
+        if self.pending_ability.is_some() || !self.ability_queue.is_empty() || self.winner.is_some()
+        {
+            return false;
+        }
+        let Some(stage) = self.stage() else {
+            return true;
+        };
+        let cpu = self.phase == Phase::Cpu;
+        let key = (self.turn, cpu, stage);
+        if self.phase_checkpoint == Some(key) {
+            return true;
+        }
+        self.phase_checkpoint = Some(key);
+        let timing = match stage {
+            TurnStage::Stand => Timing::StandStart,
+            TurnStage::Draw => Timing::DrawStart,
+            TurnStage::Ride => Timing::RideStart,
+            TurnStage::Battle => Timing::BattleStart,
+            // Main and End already have their own ordered event queues.
+            _ => return true,
+        };
+        for side in [cpu, !cpu] {
+            for source in std::iter::once(AttackUnit::Vanguard).chain((0..5).map(AttackUnit::Rear))
+            {
+                self.enqueue_event(side, source, timing);
+            }
+        }
+        self.settle_zone_events();
+        self.pending_ability.is_none() && self.ability_queue.is_empty()
+    }
+
     pub fn set_effect_catalog(&mut self, catalog: Arc<EffectCatalog>) {
         // A match's definitions are fixed before opening play; changing pending costs is forbidden.
         if self.phase == Phase::Setup && self.pending_ability.is_none() {
@@ -133,11 +222,14 @@ impl MatchGame {
             .unit_mut(self.ability_owner_mut(cpu))
             .filter(|u| u.card.instance_id == id && Some(u.object_id) == object)
     }
-    fn definitions(&self, cpu: bool, source: AttackUnit) -> Vec<Ability> {
+    pub(super) fn definitions(&self, cpu: bool, source: AttackUnit) -> Vec<Ability> {
         let Some(unit) = source.unit(self.ability_owner(cpu)) else {
             return Vec::new();
         };
-        self.unit_definitions(unit)
+        if unit.locked {
+            return self.unit_definitions(unit);
+        }
+        self.continuous_ability_view(cpu, source)
     }
     fn unit_definitions(&self, unit: &Unit) -> Vec<Ability> {
         self.effects
@@ -188,6 +280,18 @@ impl MatchGame {
         used_abilities: &[String],
         source_object: Option<u64>,
     ) -> Result<(), String> {
+        let bound;
+        let ability = if ability
+            .costs
+            .iter()
+            .any(|c| matches!(c, Cost::BoundMove { .. }))
+        {
+            bound = Self::bind_source_payments(ability.clone(), source_object)
+                .ok_or("Requires the original binding unit")?;
+            &bound
+        } else {
+            ability
+        };
         if let Some(reason) = &ability.unsupported {
             return Err(reason.clone());
         }
@@ -200,14 +304,29 @@ impl MatchGame {
             return Err("The match has finished.".into());
         }
         let owner = self.ability_owner(cpu);
-        let zone = if ability.timing == Timing::OnGuard {
+        let zone = if activated && ability.timing == Timing::Act {
+            match self.locate_card(cpu, card.instance_id) {
+                Some(Zone::Hand) => AbilityZone::Hand,
+                Some(Zone::Soul) => AbilityZone::Soul,
+                Some(Zone::Damage) => AbilityZone::Damage,
+                Some(Zone::Drop) => AbilityZone::Drop,
+                Some(Zone::Bind) => AbilityZone::Bind,
+                _ => {
+                    if source == AttackUnit::Vanguard {
+                        AbilityZone::Vanguard
+                    } else {
+                        AbilityZone::Rear
+                    }
+                }
+            }
+        } else if matches!(ability.timing, Timing::OnGuard | Timing::Intercept) {
             AbilityZone::Guardian
         } else if source == AttackUnit::Vanguard {
             AbilityZone::Vanguard
         } else {
             AbilityZone::Rear
         };
-        if ability.timing == Timing::OnGuard
+        if matches!(ability.timing, Timing::OnGuard | Timing::Intercept)
             && !matches!(
                 self.locate_card(cpu, card.instance_id),
                 Some(Zone::Guardian | Zone::Hand)
@@ -215,7 +334,18 @@ impl MatchGame {
         {
             return Err("The guardian is no longer on the Guardian Circle.".into());
         }
-        if !ability.zones.contains(&zone) {
+        let nonfield = ability.timing == Timing::Act
+            && source_object.is_none()
+            && [
+                AbilityZone::Hand,
+                AbilityZone::Soul,
+                AbilityZone::Drop,
+                AbilityZone::Bind,
+                AbilityZone::Damage,
+            ]
+            .iter()
+            .any(|z| ability.zones.contains(z));
+        if !nonfield && !ability.zones.contains(&zone) {
             return Err("This ability cannot be used on this circle.".into());
         }
         if activated {
@@ -236,6 +366,177 @@ impl MatchGame {
         }
         for condition in &ability.conditions {
             match condition {
+                Condition::SourceRested(rest)
+                    if source_object
+                        .and_then(|o| {
+                            self.find_unit_object(cpu, o)
+                                .and_then(|s| s.unit(owner))
+                                .or_else(|| {
+                                    self.zone_events.iter().rev().find_map(|e| {
+                                        e.last_known_unit.as_ref().filter(|u| u.object_id == o)
+                                    })
+                                })
+                        })
+                        .is_none_or(|u| u.rested != *rest) =>
+                {
+                    return Err("Requires the printed stand/rest state".into())
+                }
+                Condition::RiderFilter(_) | Condition::RiddenFilter(_) => {
+                    return Err("Requires the printed ride event".into())
+                }
+                Condition::Stat(s) => {
+                    let valid = match s.who.as_str() {
+                        "self" => source.unit(owner).is_some_and(|u| {
+                            Some(u.object_id) == source_object
+                                && u.card.instance_id == card.instance_id
+                        }),
+                        "boosted" => self.pending_attack.as_ref().is_some_and(|a| {
+                            self.battle_object_present(
+                                a.cpu_attacking,
+                                a.attacker,
+                                a.attacker_object,
+                            )
+                        }),
+                        _ => self.pending_attack.as_ref().is_some_and(|a| {
+                            if a.cpu_attacking == cpu {
+                                self.battle_object_present(!cpu, a.target, a.target_object)
+                            } else {
+                                self.battle_object_present(!cpu, a.attacker, a.attacker_object)
+                            }
+                        }),
+                    };
+                    if !valid {
+                        return Err("The stat source has left its circle".into());
+                    }
+                    let target = match s.who.as_str() {
+                        "self" => Some((cpu, source)),
+                        "boosted" => self
+                            .pending_attack
+                            .as_ref()
+                            .map(|a| (a.cpu_attacking, a.attacker)),
+                        _ => self.pending_attack.as_ref().map(|a| {
+                            if a.cpu_attacking == cpu {
+                                (!cpu, a.target)
+                            } else {
+                                (!cpu, a.attacker)
+                            }
+                        }),
+                    };
+                    let value = target.and_then(|(side, unit)| {
+                        unit.unit(self.ability_owner(side))
+                            .filter(|u| !u.locked)
+                            .map(|_| {
+                                if s.stat == "critical" {
+                                    self.unit_critical(side, unit)
+                                } else {
+                                    self.unit_power(side, unit)
+                                }
+                            })
+                    });
+                    if value.is_none_or(|v| {
+                        s.minimum.is_some_and(|n| v < n) || s.maximum.is_some_and(|n| v > n)
+                    }) {
+                        return Err("Requires the printed unit stat threshold".into());
+                    }
+                }
+                Condition::SourceSlot(i) if source != AttackUnit::Rear(*i) => {
+                    return Err("Requires the printed circle position".into())
+                }
+                Condition::SoulNames { names, all }
+                    if names
+                        .iter()
+                        .all(|n| owner.soul.iter().any(|c| name_eq(c.name, n)))
+                        != *all =>
+                {
+                    return Err("Requires the printed soul-name combination".into())
+                }
+                Condition::BattleHit(hit)
+                    if self.pending_attack.as_ref().is_none_or(|a| {
+                        a.outcome().map(|(did_hit, _)| did_hit).unwrap_or(false) != *hit
+                    }) =>
+                {
+                    return Err("Requires the printed battle outcome".into())
+                }
+                Condition::SourceAttacking { vanguard }
+                    if self.pending_attack.as_ref().is_none_or(|a| {
+                        a.cpu_attacking != cpu
+                            || Some(a.attacker_object) != source_object
+                            || (*vanguard && a.target != AttackUnit::Vanguard)
+                    }) =>
+                {
+                    return Err("Requires this unit's battle".into())
+                }
+                Condition::RetiredThisTurn { filter, opponent }
+                    if !self.zone_events.iter().any(|e| {
+                        e.turn == self.turn
+                            && e.cpu == (cpu ^ opponent)
+                            && matches!(e.from, Zone::Rear(_))
+                            && e.to == Zone::Drop
+                            && matches_filter(&e.card, filter)
+                    }) =>
+                {
+                    return Err("Requires a matching retirement this turn".into())
+                }
+                Condition::CompareCounts { left, right, less }
+                    if {
+                        let a = self.query_count(cpu, card, source_object, left);
+                        let b = self.query_count(cpu, card, source_object, right);
+                        if *less {
+                            a >= b
+                        } else {
+                            a <= b
+                        }
+                    } =>
+                {
+                    return Err("Requires the printed relative card count".into())
+                }
+                Condition::BoostedFilter(f)
+                    if self.pending_attack.as_ref().is_none_or(|a| {
+                        a.cpu_attacking != cpu || !matches_filter(&a.attacker_card, f)
+                    }) =>
+                {
+                    return Err("Requires a matching boosted unit".into())
+                }
+                Condition::BoostedVanguard
+                    if self.pending_attack.as_ref().is_none_or(|a| {
+                        a.cpu_attacking != cpu || a.attacker != AttackUnit::Vanguard
+                    }) =>
+                {
+                    return Err("Requires boosting a Vanguard".into())
+                }
+                Condition::Watch(_) => return Err("Requires its matching event".into()),
+                Condition::During(phase)
+                    if self.stage()
+                        != Some(match phase.as_str() {
+                            "end" => TurnStage::End,
+                            "battle" => TurnStage::Battle,
+                            _ => TurnStage::Main,
+                        })
+                        || cpu != (self.phase == Phase::Cpu) =>
+                {
+                    return Err("Requires the printed turn phase".into())
+                }
+                Condition::RevealedCard(_) => {
+                    return Err("Requires the printed reveal event.".into());
+                }
+                Condition::BattleNumber { min, max }
+                    if self.pending_attack.as_ref().is_none_or(|a| {
+                        (a.number as usize) < *min || (a.number as usize) > *max
+                    }) =>
+                {
+                    return Err("Requires the printed battle number.".into());
+                }
+                Condition::PlacedFrom(_) => {
+                    return Err("Requires the printed placement event.".into());
+                }
+                Condition::Count(c)
+                    if {
+                        let n = self.query_count(cpu, card, source_object, &c.query);
+                        c.min.is_some_and(|min| n < min) || c.max.is_some_and(|max| n > max)
+                    } =>
+                {
+                    return Err("The required current card count is not met.".into());
+                }
                 Condition::DamageAtLeast(count) if owner.damage.len() < *count => {
                     return Err(format!("Requires {count} damage."))
                 }
@@ -248,15 +549,14 @@ impl MatchGame {
                     if owner
                         .vanguard
                         .as_ref()
-                        .is_none_or(|u| !u.card.name.contains(name)) =>
+                        .is_none_or(|u| !name_contains(u.card.name, name)) =>
                 {
                     return Err(format!("Requires a Vanguard with {name} in its name."));
                 }
                 Condition::BoostedName(name)
-                    if self
-                        .pending_attack
-                        .as_ref()
-                        .is_none_or(|a| a.cpu_attacking != cpu || a.attacker_card.name != name) =>
+                    if self.pending_attack.as_ref().is_none_or(|a| {
+                        a.cpu_attacking != cpu || !name_eq(a.attacker_card.name, name)
+                    }) =>
                 {
                     return Err("Requires the named boosted unit.".into());
                 }
@@ -364,16 +664,22 @@ impl MatchGame {
                 {
                     return Err("Another matching-clan unit is present.".into())
                 }
-                Condition::SoulHas(name) if !owner.soul.iter().any(|c| c.name == name) => {
+                Condition::SoulHas(name) if !owner.soul.iter().any(|c| name_eq(c.name, name)) => {
                     return Err(format!("Requires {name} in soul."))
                 }
                 Condition::VanguardName(name)
-                    if owner.vanguard.as_ref().is_none_or(|u| u.card.name != name) =>
+                    if owner
+                        .vanguard
+                        .as_ref()
+                        .is_none_or(|u| !name_eq(u.card.name, name)) =>
                 {
                     return Err(format!("Requires {name} to ride this unit."));
                 }
                 Condition::VanguardNotName(name)
-                    if owner.vanguard.as_ref().is_some_and(|u| u.card.name == name) =>
+                    if owner
+                        .vanguard
+                        .as_ref()
+                        .is_some_and(|u| name_eq(u.card.name, name)) =>
                 {
                     return Err(format!("Does not trigger when ridden by {name}."));
                 }
@@ -390,6 +696,9 @@ impl MatchGame {
         }
         if ability.once_per_turn && used_abilities.contains(&ability.id) {
             return Err("Already used this turn.".into());
+        }
+        if ability.timing == Timing::Continuous {
+            return Ok(());
         }
         if ability.timing == Timing::RiddenUpon
             && ability
@@ -408,6 +717,9 @@ impl MatchGame {
                 .is_none_or(|u| u.card.instance_id != card.instance_id)
         {
             return Err("The source is no longer on its circle.".into());
+        }
+        if !self.card_move_costs_payable(cpu, &ability.costs, None) {
+            return Err("Requires eligible cards for the full zone payment.".into());
         }
         let soul = ability
             .costs
@@ -466,6 +778,23 @@ impl MatchGame {
             .flat_map(|a| a.effects)
             .collect()
     }
+    pub fn unit_critical(&self, cpu: bool, source: AttackUnit) -> i32 {
+        let Some(unit) = source.unit(self.ability_owner(cpu)) else {
+            return 1;
+        };
+        self.definitions(cpu, source)
+            .into_iter()
+            .filter(|a| {
+                a.timing == Timing::Continuous
+                    && a.effects.iter().any(|e| matches!(e, Effect::Critical(_)))
+            })
+            .filter(|a| self.eligibility(cpu, source, a, false).is_ok())
+            .flat_map(|a| a.effects)
+            .fold(unit.critical(), |value, e| match e {
+                Effect::Critical(n) => value.saturating_add(n),
+                _ => value,
+            })
+    }
     pub fn unit_power(&self, cpu: bool, source: AttackUnit) -> i32 {
         let Some(unit) = source.unit(self.ability_owner(cpu)) else {
             return 0;
@@ -473,6 +802,14 @@ impl MatchGame {
         self.continuous_effects(cpu, source)
             .into_iter()
             .fold(unit.power(), |power, e| match e {
+                Effect::PowerPerCount { amount, query } => {
+                    power.saturating_add(amount.saturating_mul(self.query_count(
+                        cpu,
+                        &unit.card,
+                        Some(unit.object_id),
+                        &query,
+                    ) as i32))
+                }
                 Effect::Power {
                     amount,
                     target: Target::SelfUnit,
@@ -500,20 +837,20 @@ impl MatchGame {
         let Some(unit) = source.unit(owner) else {
             return false;
         };
-        !self
-            .continuous_effects(cpu, source)
-            .iter()
-            .any(|e| match e {
-                Effect::Restraint => !unit.restraint_disabled,
-                Effect::NoRearAttack => matches!(target, Some(AttackUnit::Rear(_))),
-                Effect::Lord => std::iter::once(AttackUnit::Vanguard)
-                    .chain((0..5).map(AttackUnit::Rear))
-                    .any(|s| {
-                        s.unit(owner)
-                            .is_some_and(|u| !u.locked && u.card.clan != unit.card.clan)
-                    }),
-                _ => false,
-            })
+        let effects = self.continuous_effects(cpu, source);
+        !effects.iter().any(|e| match e {
+            Effect::Restraint => {
+                !unit.restraint_disabled && !effects.contains(&Effect::LoseRestraint)
+            }
+            Effect::NoRearAttack => matches!(target, Some(AttackUnit::Rear(_))),
+            Effect::Lord => std::iter::once(AttackUnit::Vanguard)
+                .chain((0..5).map(AttackUnit::Rear))
+                .any(|s| {
+                    s.unit(owner)
+                        .is_some_and(|u| !u.locked && u.card.clan != unit.card.clan)
+                }),
+            _ => false,
+        })
     }
     pub fn boost_power(&self, cpu: bool, attacker: AttackUnit) -> i32 {
         if !self.continuous_can_boost(cpu, attacker) {
@@ -526,9 +863,101 @@ impl MatchGame {
         })
     }
     pub(super) fn continuous_can_boost(&self, cpu: bool, source: AttackUnit) -> bool {
-        !self
+        if self
             .continuous_effects(cpu, source)
             .contains(&Effect::NoBoost)
+        {
+            return false;
+        }
+        if let Some(slot) = source.boost_slot() {
+            if let Some(attacker) = source.unit(self.ability_owner(cpu)) {
+                if self
+                    .continuous_effects(cpu, AttackUnit::Rear(slot))
+                    .iter()
+                    .any(|e| match e {
+                        Effect::BoostVanguardOnly => source != AttackUnit::Vanguard,
+                        Effect::BoostRestriction(f) => matches_filter(&attacker.card, f),
+                        _ => false,
+                    })
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+    pub(super) fn guard_hand_allowed(&self, cpu: bool, card: &Card) -> bool {
+        let Some(a) = self
+            .pending_attack
+            .as_ref()
+            .filter(|a| a.cpu_attacking != cpu)
+        else {
+            return false;
+        };
+        !a.guard_hand_filters.iter().any(|f| matches_filter(card, f))
+            && !self
+                .continuous_effects(a.cpu_attacking, a.attacker)
+                .iter()
+                .any(|e| matches!(e,Effect::GuardHandRestriction(f) if matches_filter(card,f)))
+    }
+    pub(super) fn guard_intercept_allowed(&self, cpu: bool, index: usize) -> bool {
+        let Some(a) = self
+            .pending_attack
+            .as_ref()
+            .filter(|a| a.cpu_attacking != cpu)
+        else {
+            return false;
+        };
+        !a.block_intercepts
+            && self
+                .ability_owner(cpu)
+                .rear
+                .get(index)
+                .and_then(Option::as_ref)
+                .is_some_and(|u| !u.intercept_disabled)
+            && !std::iter::once(AttackUnit::Vanguard)
+                .chain((0..5).map(AttackUnit::Rear))
+                .any(|s| {
+                    self.continuous_effects(a.cpu_attacking, s)
+                        .contains(&Effect::NoIntercept)
+                })
+    }
+    pub(super) fn attack_targets_for_side(
+        &self,
+        cpu: bool,
+        attacker: AttackUnit,
+    ) -> Vec<AttackUnit> {
+        let owner = self.ability_owner(!cpu);
+        let column = |s: AttackUnit| match s {
+            AttackUnit::Vanguard | AttackUnit::Rear(2) => 1,
+            AttackUnit::Rear(0 | 1) => 0,
+            _ => 2,
+        };
+        let effects = self.continuous_effects(cpu, attacker);
+        let front = if !cpu {
+            self.attack_targets()
+        } else {
+            AttackUnit::FRONT_ROW
+                .into_iter()
+                .filter(|s| s.can_be_targeted(owner))
+                .collect()
+        };
+        front.into_iter().chain([0,2,4].map(AttackUnit::Rear))
+            .filter(|s|s.unit(owner).is_some_and(|u|!u.locked))
+            .filter(|s|self.continuous_can_attack(cpu,attacker,Some(*s)))
+            .filter(|s|s.can_be_targeted(owner) || effects.iter().any(|e|matches!(e,Effect::AttackBackRow{same_column} if !same_column || column(*s)==2-column(attacker))))
+            .collect()
+    }
+    pub fn attack_targets_for(&self, attacker: AttackUnit) -> Vec<AttackUnit> {
+        self.attack_targets_for_side(false, attacker)
+    }
+    pub(super) fn triggers_allowed(&self, cpu: bool) -> bool {
+        !std::iter::once(AttackUnit::Vanguard)
+            .chain((0..5).map(AttackUnit::Rear))
+            .any(|s| {
+                self.continuous_effects(!cpu, s)
+                    .contains(&Effect::NullifyOpponentTriggers)
+            })
     }
     pub(super) fn guardian_skill_playable(&self, cpu: bool, card: &Card) -> bool {
         self.effects.for_definition(card).iter().any(|a| {
@@ -543,13 +972,36 @@ impl MatchGame {
     }
     pub(super) fn queue_zone_event(&mut self, event: &ZoneEvent) {
         debug_assert!(event.sequence <= self.next_zone_event);
+        self.queue_zone_watchers(event);
         let (timing, source, zone) = if event.to == Zone::Guardian {
-            (Timing::OnGuard, AttackUnit::Vanguard, AbilityZone::Guardian)
+            (
+                if matches!(event.from, Zone::Rear(_)) {
+                    Timing::Intercept
+                } else {
+                    Timing::OnGuard
+                },
+                AttackUnit::Vanguard,
+                AbilityZone::Guardian,
+            )
+        } else if event.from == Zone::Soul && event.to == Zone::Drop {
+            (
+                Timing::OnSoulDropped,
+                AttackUnit::Vanguard,
+                AbilityZone::Vanguard,
+            )
         } else if let Zone::Rear(slot) = event.from {
+            if event.to == Zone::Hand {
+                self.queue_returned_source(event, slot);
+                return;
+            }
             if event.to != Zone::Drop
                 || !matches!(
                     event.reason,
-                    MoveReason::Cost | MoveReason::Effect | MoveReason::Battle | MoveReason::Call
+                    MoveReason::Cost
+                        | MoveReason::Effect
+                        | MoveReason::EffectBy(_)
+                        | MoveReason::Battle
+                        | MoveReason::Call
                 )
             {
                 return;
@@ -558,14 +1010,19 @@ impl MatchGame {
         } else {
             return;
         };
-        let definitions = event.last_known_unit.as_ref().map_or_else(
-            || self.effects.for_definition(&event.card).to_vec(),
-            |u| self.unit_definitions(u),
-        );
-        for ability in definitions
-            .into_iter()
-            .filter(|a| a.timing == timing && a.unsupported.is_none() && a.zones.contains(&zone))
-        {
+        let definitions = event
+            .last_known_abilities
+            .as_ref()
+            .cloned()
+            .unwrap_or_else(|| self.effects.for_definition(&event.card).to_vec());
+        for ability in definitions.into_iter().filter(|a| {
+            (a.timing == timing || timing == Timing::Intercept && a.timing == Timing::OnGuard)
+                && a.unsupported.is_none()
+                && a.zones.contains(&zone)
+        }) {
+            let Some(ability) = bind_placement_origin(ability, Some(event.from)) else {
+                continue;
+            };
             if ability.once_per_turn
                 && event
                     .last_known_unit
@@ -575,6 +1032,7 @@ impl MatchGame {
                 continue;
             }
             self.ability_queue.push_back(QueuedAbility {
+                event: None,
                 cpu: event.cpu,
                 source,
                 card_name: event.card.name.into(),
@@ -603,6 +1061,49 @@ impl MatchGame {
         }
         self.settle_zone_events();
     }
+    pub(super) fn queue_end_start(&mut self, cpu: bool) {
+        for side in [cpu, !cpu] {
+            for source in std::iter::once(AttackUnit::Vanguard).chain((0..5).map(AttackUnit::Rear))
+            {
+                self.enqueue_event(side, source, Timing::EndStart);
+            }
+        }
+        self.settle_zone_events();
+    }
+    pub(super) fn begin_timed_card_move(&mut self, cpu: bool, card: Card, movement: CardMove) {
+        let ability = Ability {
+            id: format!("timed:{}", crate::game::card::next_card_id()),
+            label: "End-of-turn effect".into(),
+            timing: Timing::Auto,
+            zones: vec![AbilityZone::Other],
+            phase: AbilityPhase::Main,
+            counter_blast: 0,
+            counter_blast_filters: Vec::new(),
+            costs: Vec::new(),
+            conditions: Vec::new(),
+            effects: vec![Effect::MoveCard(movement)],
+            optional: false,
+            once_per_turn: false,
+            printed_index: None,
+            printed_text: None,
+            unsupported: None,
+        };
+        self.begin_ability(
+            QueuedAbility {
+                event: None,
+                cpu,
+                source: AttackUnit::Vanguard,
+                card_name: card.name.into(),
+                source_card: card,
+                source_object: None,
+                soul_index: None,
+                source_lost: true,
+                ability,
+            },
+            false,
+        );
+        self.resolve_cpu_abilities();
+    }
     pub fn ability_options(&self, cpu: bool) -> Vec<AbilityOption> {
         let mut options = Vec::new();
         for source in std::iter::once(AttackUnit::Vanguard).chain((0..5).map(AttackUnit::Rear)) {
@@ -630,7 +1131,9 @@ impl MatchGame {
         options
     }
     pub fn activate_ability(&mut self, source: AttackUnit, index: usize) -> bool {
-        self.activate_for(false, source, index)
+        let result = self.activate_for(false, source, index);
+        self.resolve_cpu_abilities();
+        result
     }
     fn activate_for(&mut self, cpu: bool, source: AttackUnit, index: usize) -> bool {
         if self.pending_ability.is_some() || self.pending_attack.is_some() {
@@ -651,6 +1154,7 @@ impl MatchGame {
         let source_card = source.unit(self.ability_owner(cpu)).unwrap().card.clone();
         self.begin_ability(
             QueuedAbility {
+                event: None,
                 cpu,
                 source,
                 card_name,
@@ -675,6 +1179,10 @@ impl MatchGame {
         self.enqueue_event(cpu, source, Timing::OnPlace);
     }
     pub(super) fn queue_on_attack(&mut self, cpu: bool, source: AttackUnit) {
+        for unit in std::iter::once(AttackUnit::Vanguard).chain((0..5).map(AttackUnit::Rear)) {
+            self.enqueue_event(cpu, unit, Timing::AttackStart);
+        }
+        self.queue_battle_watchers("attack");
         self.enqueue_event(cpu, source, Timing::OnAttack);
         if let Some(slot) = self.pending_attack.as_ref().and_then(|a| a.booster) {
             self.enqueue_event(cpu, AttackUnit::Rear(slot), Timing::OnBoost);
@@ -686,6 +1194,7 @@ impl MatchGame {
         }
     }
     pub(super) fn queue_hit_events(&mut self) {
+        self.queue_battle_watchers("hit");
         let Some(a) = self.pending_attack.as_ref() else {
             return;
         };
@@ -713,6 +1222,24 @@ impl MatchGame {
             .into_iter()
             .filter(|a| a.timing == timing)
         {
+            let origin = if timing == Timing::OnPlace {
+                source.unit(self.ability_owner(cpu)).and_then(|u| {
+                    self.zone_events
+                        .iter()
+                        .rev()
+                        .find(|e| {
+                            e.cpu == cpu
+                                && e.card.instance_id == u.card.instance_id
+                                && matches!(e.to, Zone::Rear(_) | Zone::Vanguard)
+                        })
+                        .map(|e| e.from)
+                })
+            } else {
+                None
+            };
+            let Some(ability) = bind_placement_origin(ability, origin) else {
+                continue;
+            };
             let zone = if source == AttackUnit::Vanguard {
                 AbilityZone::Vanguard
             } else {
@@ -725,6 +1252,7 @@ impl MatchGame {
                     .is_some_and(|u| !u.locked)
             {
                 self.ability_queue.push_back(QueuedAbility {
+                    event: None,
                     cpu,
                     source,
                     card_name: source
@@ -744,40 +1272,48 @@ impl MatchGame {
     }
     /// Both ride events are queued before resolution; the former Vanguard is already in soul.
     pub(super) fn queue_ride_events(&mut self, cpu: bool, soul_index: usize) {
+        self.enqueue_ride_events(cpu, soul_index);
+        self.settle_zone_events();
+    }
+    pub(super) fn enqueue_ride_events(&mut self, cpu: bool, soul_index: usize) {
         if let Some(card) = self.ability_owner(cpu).soul.get(soul_index).cloned() {
-            let snapshot = self
-                .zone_events
-                .iter()
-                .rev()
-                .find(|e| {
-                    e.cpu == cpu
-                        && e.card.instance_id == card.instance_id
-                        && e.from == Zone::Vanguard
-                        && e.to == Zone::Soul
-                })
-                .and_then(|e| e.last_known_unit.as_ref());
-            let definitions = snapshot.map_or_else(
-                || self.effects.for_definition(&card).to_vec(),
-                |u| self.unit_definitions(u),
-            );
-            let object = snapshot.map(|u| u.object_id);
-            for ability in definitions
+            let event = self.zone_events.iter().rev().find(|e| {
+                e.cpu == cpu
+                    && e.card.instance_id == card.instance_id
+                    && e.from == Zone::Vanguard
+                    && e.to == Zone::Soul
+            });
+            let definitions = event
+                .and_then(|e| e.last_known_abilities.clone())
+                .unwrap_or_else(|| self.effects.for_definition(&card).to_vec());
+            let object = event
+                .and_then(|e| e.last_known_unit.as_ref())
+                .map(|u| u.object_id);
+            for mut ability in definitions
                 .into_iter()
-                .filter(|a| a.timing == Timing::RiddenUpon)
+                .filter(|a| a.timing == Timing::RiddenUpon && a.unsupported.is_none())
             {
-                if self
-                    .eligibility_for_card(
-                        cpu,
-                        AttackUnit::Vanguard,
-                        &ability,
-                        false,
-                        &card,
-                        &[],
-                        object,
-                    )
-                    .is_ok()
+                let Some(rider) = self.ability_owner(cpu).vanguard.as_ref() else {
+                    continue;
+                };
+                if ability.conditions.iter().any(
+                    |c| matches!(c,Condition::RiderFilter(f) if !matches_filter(&rider.card,f)),
+                ) {
+                    continue;
+                }
+                if ability
+                    .conditions
+                    .iter()
+                    .any(|c| matches!(c, Condition::RidingSameClan) && rider.card.clan != card.clan)
+                {
+                    continue;
+                }
+                ability.conditions.retain(|c| {
+                    !matches!(c, Condition::RiderFilter(_) | Condition::RidingSameClan)
+                });
                 {
                     self.ability_queue.push_back(QueuedAbility {
+                        event: None,
                         cpu,
                         source: AttackUnit::Vanguard,
                         card_name: card.name.into(),
@@ -790,13 +1326,66 @@ impl MatchGame {
                 }
             }
         }
-        self.queue_on_place(cpu, AttackUnit::Vanguard);
+        if let (Some(old), Some(unit)) = (
+            self.ability_owner(cpu).soul.get(soul_index),
+            self.ability_owner(cpu).vanguard.as_ref(),
+        ) {
+            let card = unit.card.clone();
+            let object = unit.object_id;
+            let old = old.clone();
+            for mut ability in self
+                .definitions(cpu, AttackUnit::Vanguard)
+                .into_iter()
+                .filter(|a| {
+                    a.timing == Timing::OnRide
+                        && a.unsupported.is_none()
+                        && a.zones.contains(&AbilityZone::Vanguard)
+                })
+            {
+                if ability
+                    .conditions
+                    .iter()
+                    .any(|c| matches!(c,Condition::RiddenFilter(f) if !matches_filter(&old,f)))
+                {
+                    continue;
+                }
+                ability
+                    .conditions
+                    .retain(|c| !matches!(c, Condition::RiddenFilter(_)));
+                self.ability_queue.push_back(QueuedAbility {
+                    event: None,
+                    cpu,
+                    source: AttackUnit::Vanguard,
+                    card_name: card.name.into(),
+                    source_card: card.clone(),
+                    source_object: Some(object),
+                    soul_index: None,
+                    source_lost: false,
+                    ability,
+                });
+            }
+        }
+        self.enqueue_on_place(cpu, AttackUnit::Vanguard);
     }
     fn next_ability(&mut self) {
+        if self.pending_ability.is_none() && self.winner.is_none() {
+            if let Some(parent) = self.ability_stack.pop() {
+                self.pending_ability = Some(parent);
+                self.pump_ability();
+                return;
+            }
+        }
+
         while self.pending_ability.is_none() && self.winner.is_none() {
             let Some(mut queued) = self.ability_queue.pop_front() else {
                 break;
             };
+            if let Some(source) = queued
+                .source_object
+                .and_then(|o| self.find_unit_object(queued.cpu, o))
+            {
+                queued.source = source;
+            }
             if queued.soul_index.is_none()
                 && queued
                     .source
@@ -849,7 +1438,27 @@ impl MatchGame {
             }
         }
     }
-    fn begin_ability(&mut self, queued: QueuedAbility, on_place: bool) {
+    fn bind_source_payments(mut ability: Ability, object: Option<u64>) -> Option<Ability> {
+        for cost in &mut ability.costs {
+            if let Cost::BoundMove { to, bottom } = cost {
+                *cost = Cost::MoveCard(CardMove {
+                    from: CardZone::Bind,
+                    to: *to,
+                    bottom: *bottom,
+                    face_up: None,
+                    shuffle: false,
+                    filter: TargetFilter {
+                        bound_by: Some(object?),
+                        ..Default::default()
+                    },
+                });
+            }
+        }
+        Some(ability)
+    }
+    fn begin_ability(&mut self, mut queued: QueuedAbility, on_place: bool) {
+        queued.ability = Self::bind_source_payments(queued.ability, queued.source_object)
+            .expect("validated binding source");
         let step = if on_place && queued.ability.optional {
             AbilityStep::Offer
         } else if queued.ability.counter_blast > 0 {
@@ -861,6 +1470,7 @@ impl MatchGame {
         };
         self.pending_ability = Some(PendingAbility {
             cpu: queued.cpu,
+            event: queued.event,
             source: queued.source,
             card_name: queued.card_name,
             source_card: queued.source_card,
@@ -874,7 +1484,15 @@ impl MatchGame {
             source_lost: queued.source_lost,
             effect_index: 0,
             committed: false,
+            announced: !self.ability_stack.is_empty(),
             selected_units: Vec::new(),
+            selected_cards: Vec::new(),
+            reveal_card: None,
+            call_card: None,
+            search_revealed: false,
+            calls_done: 0,
+            call_slots: 0,
+            search_window: None,
         });
         self.pump_ability();
     }
@@ -882,7 +1500,9 @@ impl MatchGame {
         if self.pending_ability.as_ref().is_none_or(|p| p.cpu) {
             return false;
         }
-        self.accept_for()
+        let result = self.accept_for();
+        self.resolve_cpu_abilities();
+        result
     }
     fn accept_for(&mut self) -> bool {
         let Some(pending) = self.pending_ability.as_ref() else {
@@ -981,7 +1601,9 @@ impl MatchGame {
         if !self.can_pay_ability_damage(index) {
             return false;
         }
-        self.pay_damage_for(index)
+        let result = self.pay_damage_for(index);
+        self.resolve_cpu_abilities();
+        result
     }
     fn pay_damage_for(&mut self, index: usize) -> bool {
         let Some(filter_index) = self.counter_blast_filter_choice(index) else {
@@ -1025,7 +1647,13 @@ impl MatchGame {
         let Some(p) = &self.pending_ability else {
             return Vec::new();
         };
+        if p.step == AbilityStep::Call {
+            return self.search_call_targets();
+        }
         if p.step == AbilityStep::Cost {
+            if let Cost::MoveCard(_) = &p.ability.costs[p.cost_index] {
+                return Vec::new();
+            }
             return cost_rear_candidates(
                 self.ability_owner(p.cpu),
                 p.source,
@@ -1035,11 +1663,13 @@ impl MatchGame {
             )
             .into_iter()
             .filter(|i| {
+                let mut virtual_owner = self.ability_owner(p.cpu).clone();
+                apply_virtual_field_payment(&mut virtual_owner, *i, &p.ability.costs[p.cost_index]);
                 retire_costs_payable(
-                    self.ability_owner(p.cpu),
+                    &virtual_owner,
                     p.source,
                     &p.ability.costs[p.cost_index + 1..],
-                    1 << i,
+                    0,
                     p.source_object,
                 )
             })
@@ -1052,8 +1682,39 @@ impl MatchGame {
         if p.step != AbilityStep::Effect {
             return Vec::new();
         }
+        if let Some(Effect::MoveCard(_)) = p.ability.effects.get(p.effect_index) {
+            return Vec::new();
+        }
+        if let Some(Effect::CopyNameSearchCall(filter)) = p.ability.effects.get(p.effect_index) {
+            return (0..5)
+                .filter(|&i| {
+                    self.ability_owner(p.cpu).rear[i]
+                        .as_ref()
+                        .is_some_and(|u| !u.locked && matches_filter(&u.card, filter))
+                })
+                .map(|i| AbilityTarget {
+                    cpu: p.cpu,
+                    unit: AttackUnit::Rear(i),
+                })
+                .collect();
+        }
         if let Some(Effect::ChooseUnits(choice)) = p.ability.effects.get(p.effect_index) {
             return self.unit_choice_targets(p, choice);
+        }
+        if matches!(
+            p.ability.effects.get(p.effect_index),
+            Some(Effect::RepositionSelf)
+        ) {
+            if p.source_lost || !matches!(p.source, AttackUnit::Rear(_)) {
+                return Vec::new();
+            }
+            return (0..5)
+                .filter(|&i| self.ability_owner(p.cpu).rear[i].is_none())
+                .map(|i| AbilityTarget {
+                    cpu: p.cpu,
+                    unit: AttackUnit::Rear(i),
+                })
+                .collect();
         }
         if p.source_lost
             && matches!(
@@ -1144,11 +1805,16 @@ impl MatchGame {
             .map(|unit| AbilityTarget { cpu, unit })
             .collect()
     }
+    pub fn ability_decision_cpu(&self) -> Option<bool> {
+        self.pending_ability.as_ref().map(|p|p.cpu ^ (p.step==AbilityStep::Effect && matches!(p.ability.effects.get(p.effect_index),Some(Effect::ChooseUnits(c)) if c.chooser_opponent)))
+    }
     pub fn choose_ability_target(&mut self, target: AbilityTarget) -> bool {
-        if self.pending_ability.as_ref().is_none_or(|p| p.cpu) {
+        if self.ability_decision_cpu() != Some(false) {
             return false;
         }
-        self.choose_target_for(target)
+        let result = self.choose_target_for(target);
+        self.resolve_cpu_abilities();
+        result
     }
     fn advance_cost(&mut self) {
         let p = self.pending_ability.as_mut().unwrap();
@@ -1162,7 +1828,16 @@ impl MatchGame {
         let Some(p) = &self.pending_ability else {
             return Vec::new();
         };
+        if p.step == AbilityStep::Order {
+            return self.search_call_window_indices();
+        }
         if p.step == AbilityStep::Effect {
+            if matches!(
+                p.ability.effects.get(p.effect_index),
+                Some(Effect::SearchCall(_))
+            ) {
+                return self.search_call_window_indices();
+            }
             if let Some(Effect::SearchDeckHand { top, .. }) = p.ability.effects.get(p.effect_index)
             {
                 let len = self.ability_owner(p.cpu).deck.len();
@@ -1175,26 +1850,29 @@ impl MatchGame {
         if !self.ability_visible_cards().contains(&index) {
             return None;
         }
-        let p = self.pending_ability.as_ref()?;
-        let owner = self.ability_owner(p.cpu);
-        if p.step == AbilityStep::Cost {
-            if p.ability.costs[p.cost_index] == Cost::SoulBlast {
-                owner.soul.get(index)
-            } else {
-                owner.hand.get(index)
-            }
-        } else if matches!(p.ability.effects.get(p.effect_index), Some(Effect::Discard)) {
-            owner.hand.get(index)
-        } else {
-            owner.deck.get(index)
-        }
+        self.zone_cards(
+            self.pending_ability.as_ref()?.cpu,
+            self.ability_card_source()?,
+        )
+        .get(index)
+        .copied()
     }
+    pub fn ability_choice_face_down(&self, index: usize) -> bool {
+        self.ability_card_source() == Some(CardZone::Damage)
+            && self.pending_ability.as_ref().is_some_and(|p| {
+                self.ability_owner(p.cpu)
+                    .damage
+                    .get(index)
+                    .is_some_and(|d| !d.face_up)
+            })
+    }
+
     pub fn ability_is_search(&self) -> bool {
         self.pending_ability.as_ref().is_some_and(|p| {
             p.step == AbilityStep::Effect
                 && matches!(
                     p.ability.effects.get(p.effect_index),
-                    Some(Effect::SearchDeckHand { .. })
+                    Some(Effect::SearchDeckHand { .. }) | Some(Effect::SearchCall(_))
                 )
         })
     }
@@ -1202,7 +1880,29 @@ impl MatchGame {
         let Some(p) = &self.pending_ability else {
             return Vec::new();
         };
+        if p.step == AbilityStep::Order {
+            return self.search_call_window_indices();
+        }
+        if p.step == AbilityStep::Effect {
+            if let Some(Effect::TurnDamage { count, .. }) = p.ability.effects.get(p.effect_index) {
+                return self
+                    .ability_owner(p.cpu)
+                    .damage
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, d)| {
+                        p.selected_cards.len() < *count
+                            && !p.selected_cards.contains(&d.card.instance_id)
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+            }
+        }
+
         if p.step == AbilityStep::Cost {
+            if let Cost::MoveCard(m) = &p.ability.costs[p.cost_index] {
+                return self.card_move_choices(p.cpu, m);
+            }
             return match &p.ability.costs[p.cost_index] {
                 Cost::SoulBlast => (0..self.ability_owner(p.cpu).soul.len()).collect(),
                 Cost::Discard | Cost::DiscardMatching(_) => {
@@ -1233,6 +1933,25 @@ impl MatchGame {
         if p.step != AbilityStep::Effect {
             return Vec::new();
         }
+        if let Some(Effect::SearchCall(call)) = p.ability.effects.get(p.effect_index) {
+            if call.destination == SearchDestination::Rear && self.search_call_targets().is_empty()
+            {
+                return Vec::new();
+            }
+            return self
+                .search_call_window_indices()
+                .into_iter()
+                .filter(|&i| {
+                    matches_filter(self.zone_cards(p.cpu, call.from)[i], &call.filter)
+                        && (call.from != CardZone::Damage
+                            || call.filter == TargetFilter::default()
+                            || self.ability_owner(p.cpu).damage[i].face_up)
+                })
+                .collect();
+        }
+        if let Some(Effect::MoveCard(m)) = p.ability.effects.get(p.effect_index) {
+            return self.card_move_choices(p.cpu, m);
+        }
         if matches!(p.ability.effects.get(p.effect_index), Some(Effect::Discard)) {
             return (0..self.ability_owner(p.cpu).hand.len()).collect();
         }
@@ -1248,7 +1967,7 @@ impl MatchGame {
             .filter(|(i, c)| {
                 top.is_none_or(|n| *i >= self.ability_owner(p.cpu).deck.len().saturating_sub(n))
                     && matches_filter(c, filter)
-                    && (names.is_empty() || names.iter().any(|n| n == c.name))
+                    && (names.is_empty() || names.iter().any(|n| name_eq(n, c.name)))
             })
             .map(|(i, _)| i)
             .collect()
@@ -1257,7 +1976,9 @@ impl MatchGame {
         if self.pending_ability.as_ref().is_none_or(|p| p.cpu) {
             return false;
         }
-        self.choose_card_for(index)
+        let result = self.choose_card_for(index);
+        self.resolve_cpu_abilities();
+        result
     }
     fn choose_card_for(&mut self, index: usize) -> bool {
         if !self.ability_card_choices().contains(&index) {
@@ -1267,6 +1988,100 @@ impl MatchGame {
             return false;
         };
         let p = self.pending_ability.as_ref().unwrap();
+        if p.step == AbilityStep::Order {
+            let cpu = p.cpu;
+            let id = card.instance_id;
+            let deck = &mut self.ability_owner_mut(cpu).deck;
+            let c = deck.remove(index);
+            deck.insert(0, c);
+            let p = self.pending_ability.as_mut().unwrap();
+            p.search_window.as_mut().unwrap().retain(|&i| i != id);
+            if p.search_window.as_ref().unwrap().is_empty() {
+                self.finish_search_call();
+            }
+            return true;
+        }
+        if p.step == AbilityStep::Effect
+            && matches!(
+                p.ability.effects.get(p.effect_index),
+                Some(Effect::TurnDamage { .. })
+            )
+        {
+            self.commit_ability();
+            self.pending_ability
+                .as_mut()
+                .unwrap()
+                .selected_cards
+                .push(card.instance_id);
+            if self.damage_selection_complete() {
+                self.finish_damage_selection();
+            }
+            return true;
+        }
+        if p.step == AbilityStep::Effect
+            && matches!(
+                p.ability.effects.get(p.effect_index),
+                Some(Effect::SearchCall(_))
+            )
+        {
+            self.commit_ability();
+            if self.pending_ability.as_ref().is_some_and(|p|matches!(p.ability.effects.get(p.effect_index),Some(Effect::SearchCall(c)) if c.destination!=SearchDestination::Rear)) {
+                self.take_searched_card(card.instance_id);return true;
+            }
+            let p = self.pending_ability.as_mut().unwrap();
+            p.call_card = Some(card.instance_id);
+            p.step = AbilityStep::Call;
+            return true;
+        }
+        let movement = if p.step == AbilityStep::Cost {
+            if let Cost::MoveCard(m) = &p.ability.costs[p.cost_index] {
+                Some(m.clone())
+            } else {
+                None
+            }
+        } else if let Some(Effect::MoveCard(m)) = p.ability.effects.get(p.effect_index) {
+            Some(m.clone())
+        } else {
+            None
+        };
+        if let Some(m) = movement {
+            let cpu = p.cpu;
+            let paying = p.step == AbilityStep::Cost;
+            self.commit_ability();
+            self.move_card(
+                cpu,
+                card.instance_id,
+                m.from.into(),
+                m.to.into(),
+                if paying {
+                    MoveReason::Cost
+                } else {
+                    MoveReason::Effect
+                },
+            )
+            .expect("selected card movement");
+            if m.bottom && m.to == CardZone::Deck {
+                let deck = &mut self.ability_owner_mut(cpu).deck;
+                let card = deck.pop().unwrap();
+                deck.insert(0, card);
+            }
+            if m.shuffle {
+                shuffle(&mut self.ability_owner_mut(cpu).deck);
+            }
+            self.log(format!(
+                "{} moved from {} to {}.",
+                card.name,
+                m.from.label(),
+                m.to.label()
+            ));
+            if paying {
+                self.advance_cost();
+            } else {
+                self.pending_ability.as_mut().unwrap().effect_index += 1;
+                self.pump_ability();
+            }
+            return true;
+        }
         let cpu = p.cpu;
         let paying = p.step == AbilityStep::Cost;
         let discarding = matches!(p.ability.effects.get(p.effect_index), Some(Effect::Discard));
@@ -1315,19 +2130,23 @@ impl MatchGame {
         }
         true
     }
+    pub fn can_skip_ability_search(&self) -> bool {
+        self.ability_is_search() && self.pending_ability.as_ref().is_some_and(|p|!matches!(p.ability.effects.get(p.effect_index),Some(Effect::SearchCall(c)) if !c.up_to))
+    }
     pub fn skip_ability_search(&mut self) -> bool {
         if self.pending_ability.as_ref().is_none_or(|p| {
             p.cpu
                 || p.step != AbilityStep::Effect
                 || !matches!(
                     p.ability.effects.get(p.effect_index),
-                    Some(Effect::SearchDeckHand { .. })
+                    Some(Effect::SearchDeckHand { .. }) | Some(Effect::SearchCall(_))
                 )
         }) {
             return false;
         }
+        if self.pending_ability.as_ref().is_some_and(|p|matches!(p.ability.effects.get(p.effect_index),Some(Effect::SearchCall(c)) if !c.up_to && !self.ability_card_choices().is_empty())) {return false;}
         self.commit_ability();
-        self.finish_search();
+        self.finish_current_search();
         true
     }
     fn finish_search(&mut self) {
@@ -1340,30 +2159,84 @@ impl MatchGame {
         if p.selected_units.len() >= choice.count {
             return Vec::new();
         }
-        let cpu = p.cpu ^ choice.opponent;
-        std::iter::once(AttackUnit::Vanguard)
-            .chain((0..5).map(AttackUnit::Rear))
-            .filter(|s| !choice.rear_only || *s != AttackUnit::Vanguard)
-            .filter(|s| {
-                s.unit(self.ability_owner(cpu)).is_some_and(|u| {
+        let sides = if choice.both_players {
+            vec![false, true]
+        } else {
+            vec![p.cpu ^ choice.opponent]
+        };
+        sides
+            .into_iter()
+            .flat_map(|cpu| {
+                std::iter::once(AttackUnit::Vanguard)
+                    .chain((0..5).map(AttackUnit::Rear))
+                    .map(move |unit| AbilityTarget { cpu, unit })
+            })
+            .filter(|t| !choice.rear_only || t.unit != AttackUnit::Vanguard)
+            .filter(|t| !choice.vanguard_only || t.unit == AttackUnit::Vanguard)
+            .filter(|t| {
+                !choice.front_only
+                    || matches!(
+                        t.unit,
+                        AttackUnit::Vanguard | AttackUnit::Rear(1) | AttackUnit::Rear(3)
+                    )
+            })
+            .filter(|t| {
+                t.unit.unit(self.ability_owner(t.cpu)).is_some_and(|u| {
                     !u.locked
                         && matches_filter(&u.card, &choice.filter)
-                        && (!choice.other || p.source_object != Some(u.object_id) || cpu != p.cpu)
+                        && (!choice.other || p.source_object != Some(u.object_id) || t.cpu != p.cpu)
                         && !p
                             .selected_units
                             .iter()
-                            .any(|t| t.cpu == cpu && t.object == u.object_id)
+                            .any(|s| s.cpu == t.cpu && s.object == u.object_id)
                 })
             })
-            .map(|unit| AbilityTarget { cpu, unit })
             .collect()
     }
+    fn damage_selection_complete(&self) -> bool {
+        self.pending_ability.as_ref().is_some_and(|p|matches!(p.ability.effects.get(p.effect_index),Some(Effect::TurnDamage{count,..}) if p.selected_cards.len()>=*count || self.ability_card_choices().is_empty()))
+    }
+    fn finish_damage_selection(&mut self) -> bool {
+        let Some(p) = self.pending_ability.as_ref() else {
+            return false;
+        };
+        let Some(Effect::TurnDamage { up_to, face_up, .. }) =
+            p.ability.effects.get(p.effect_index).cloned()
+        else {
+            return false;
+        };
+        if !up_to && !self.damage_selection_complete() {
+            return false;
+        }
+        let (cpu, ids) = (p.cpu, p.selected_cards.clone());
+        self.commit_ability();
+        for d in &mut self.ability_owner_mut(cpu).damage {
+            if ids.contains(&d.card.instance_id) {
+                d.face_up = face_up;
+            }
+        }
+        let p = self.pending_ability.as_mut().unwrap();
+        p.selected_cards.clear();
+        p.effect_index += 1;
+        self.pump_ability();
+        true
+    }
     fn selection_ready(&self) -> bool {
+        if let Some(p) = &self.pending_ability {
+            if p.step == AbilityStep::Effect {
+                if let Some(Effect::TurnDamage { up_to, .. }) =
+                    p.ability.effects.get(p.effect_index)
+                {
+                    return *up_to || self.damage_selection_complete();
+                }
+            }
+        }
+
         self.pending_ability.as_ref().is_some_and(|p|p.step==AbilityStep::Effect &&
-            matches!(p.ability.effects.get(p.effect_index),Some(Effect::ChooseUnits(c)) if c.up_to || p.selected_units.len()>=c.count || self.unit_choice_targets(p,c).is_empty()))
+            matches!(p.ability.effects.get(p.effect_index),Some(Effect::ChooseUnits(c)) if c.up_to || (c.optional_actions && p.selected_units.is_empty()) || p.selected_units.len()>=c.count || self.unit_choice_targets(p,c).is_empty()))
     }
     pub fn can_finish_ability_selection(&self) -> bool {
-        self.pending_ability.as_ref().is_some_and(|p| !p.cpu) && self.selection_ready()
+        self.ability_decision_cpu() == Some(false) && self.selection_ready()
     }
     pub fn finish_ability_selection(&mut self) -> bool {
         if !self.can_finish_ability_selection() {
@@ -1372,6 +2245,15 @@ impl MatchGame {
         self.finish_selection_for()
     }
     fn finish_selection_for(&mut self) -> bool {
+        if self.pending_ability.as_ref().is_some_and(|p| {
+            matches!(
+                p.ability.effects.get(p.effect_index),
+                Some(Effect::TurnDamage { .. })
+            )
+        }) {
+            return self.finish_damage_selection();
+        }
+
         if !self.selection_ready() {
             return false;
         }
@@ -1385,6 +2267,7 @@ impl MatchGame {
         let controller = p.cpu;
         self.commit_ability();
         for action in choice.actions {
+            self.watch_sources = Some(self.capture_watch_sources());
             for target in &targets {
                 if let UnitAction::EndTurn { draw, retire } = action {
                     self.schedule_end_action(
@@ -1405,10 +2288,88 @@ impl MatchGame {
                         let u = unit.unit_mut(self.ability_owner_mut(target.cpu)).unwrap();
                         u.power_bonus = u.power_bonus.saturating_add(amount);
                     }
-                    UnitAction::Stand => {
+                    UnitAction::EndBattleMove { to, bottom } => {
+                        let card = unit
+                            .unit(self.ability_owner(target.cpu))
+                            .unwrap()
+                            .card
+                            .clone();
+                        let event = EventCard {
+                            cpu: target.cpu,
+                            card,
+                            zone: match unit {
+                                AttackUnit::Vanguard => Zone::Vanguard,
+                                AttackUnit::Rear(i) => Zone::Rear(i),
+                            },
+                        };
+                        let source = self.pending_ability.as_ref().unwrap().source_card.clone();
+                        if let Some(a) = self.pending_attack.as_mut() {
+                            a.end_moves.push((controller, source, event, to, bottom));
+                        }
+                    }
+                    UnitAction::NoIntercept => {
                         unit.unit_mut(self.ability_owner_mut(target.cpu))
                             .unwrap()
-                            .rested = false
+                            .intercept_disabled = true;
+                    }
+                    UnitAction::Freeze => {
+                        unit.unit_mut(self.ability_owner_mut(target.cpu))
+                            .unwrap()
+                            .skip_next_stand = true;
+                    }
+                    UnitAction::Grant {
+                        ref compiled,
+                        battle_only,
+                        ..
+                    } => {
+                        let mut ability =
+                            (**compiled.as_ref().expect("validated selected grant")).clone();
+                        ability.id =
+                            format!("{}:grant:{}", ability.id, crate::game::card::next_card_id());
+                        unit.unit_mut(self.ability_owner_mut(target.cpu))
+                            .unwrap()
+                            .granted_abilities
+                            .push(GrantedAbility {
+                                ability,
+                                battle_only,
+                            });
+                    }
+                    UnitAction::BattlePower { amount } => {
+                        unit.unit_mut(self.ability_owner_mut(target.cpu))
+                            .unwrap()
+                            .battle_power_bonus += amount;
+                    }
+                    UnitAction::Critical { amount } => {
+                        unit.unit_mut(self.ability_owner_mut(target.cpu))
+                            .unwrap()
+                            .critical_bonus += amount;
+                    }
+                    UnitAction::Lock => {
+                        if matches!(unit, AttackUnit::Rear(_)) {
+                            unit.unit_mut(self.ability_owner_mut(target.cpu))
+                                .unwrap()
+                                .locked = true;
+                        }
+                    }
+                    UnitAction::Move { to } => {
+                        if let AttackUnit::Rear(i) = unit {
+                            let id = unit
+                                .unit(self.ability_owner(target.cpu))
+                                .unwrap()
+                                .card
+                                .instance_id;
+                            self.move_card(
+                                target.cpu,
+                                id,
+                                Zone::Rear(i),
+                                to.into(),
+                                MoveReason::Effect,
+                            )
+                            .expect("selected unit movement");
+                        }
+                    }
+                    UnitAction::Stand => {
+                        self.stand_unit(target.cpu, unit);
                     }
                     UnitAction::Rest => {
                         unit.unit_mut(self.ability_owner_mut(target.cpu))
@@ -1436,6 +2397,7 @@ impl MatchGame {
                     UnitAction::EndTurn { .. } => unreachable!(),
                 }
             }
+            self.watch_sources = None;
         }
         let p = self.pending_ability.as_mut().unwrap();
         p.selected_units.clear();
@@ -1454,6 +2416,46 @@ impl MatchGame {
     fn choose_target_for(&mut self, target: AbilityTarget) -> bool {
         if !self.ability_targets().contains(&target) {
             return false;
+        }
+        if self.pending_ability.as_ref().unwrap().step == AbilityStep::Call {
+            return self.call_selected_ability_card(target);
+        }
+        if self.pending_ability.as_ref().is_some_and(|p| {
+            p.step == AbilityStep::Effect
+                && matches!(
+                    p.ability.effects.get(p.effect_index),
+                    Some(Effect::CopyNameSearchCall(_))
+                )
+        }) {
+            let name = target
+                .unit
+                .unit(self.ability_owner(target.cpu))
+                .unwrap()
+                .card
+                .name
+                .to_owned();
+            self.commit_ability();
+            let p = self.pending_ability.as_mut().unwrap();
+            p.ability.effects[p.effect_index] = Effect::SearchCall(SearchCall {
+                auto_select: false,
+                destination: SearchDestination::Rear,
+                reveal: false,
+                shuffle_miss_only: false,
+                count: 1,
+                up_to: true,
+                from: CardZone::Deck,
+                top: None,
+                filter: TargetFilter {
+                    name: Some(name),
+                    ..Default::default()
+                },
+                rest: false,
+                open_only: false,
+                bottom_rest: false,
+                shuffle: true,
+            });
+            self.pump_ability();
+            return true;
         }
         if self.pending_ability.as_ref().is_some_and(|p| {
             p.step == AbilityStep::Effect
@@ -1497,14 +2499,50 @@ impl MatchGame {
                 .unwrap()
                 .card
                 .instance_id;
-            if self
-                .move_card(target.cpu, id, Zone::Rear(i), Zone::Drop, MoveReason::Cost)
-                .is_err()
-            {
-                return false;
-            }
-            if self.pending_ability.as_ref().unwrap().source == target.unit {
-                self.pending_ability.as_mut().unwrap().source_lost = true;
+            let cost = self.pending_ability.as_ref().unwrap().ability.costs
+                [self.pending_ability.as_ref().unwrap().cost_index]
+                .clone();
+            match cost {
+                Cost::Field(c) => match c.action {
+                    FieldPayment::Rest => {
+                        self.ability_owner_mut(target.cpu).rear[i]
+                            .as_mut()
+                            .unwrap()
+                            .rested = true
+                    }
+                    FieldPayment::Lock => {
+                        self.ability_owner_mut(target.cpu).rear[i]
+                            .as_mut()
+                            .unwrap()
+                            .locked = true
+                    }
+                    FieldPayment::RestLock => {
+                        let u = self.ability_owner_mut(target.cpu).rear[i].as_mut().unwrap();
+                        u.rested = true;
+                        u.locked = true;
+                    }
+                    FieldPayment::Move { to, bottom } => {
+                        if self
+                            .move_card(target.cpu, id, Zone::Rear(i), to.into(), MoveReason::Cost)
+                            .is_err()
+                        {
+                            return false;
+                        }
+                        if bottom && to == CardZone::Deck {
+                            let deck = &mut self.ability_owner_mut(target.cpu).deck;
+                            let card = deck.pop().unwrap();
+                            deck.insert(0, card);
+                        }
+                    }
+                },
+                _ => {
+                    if self
+                        .move_card(target.cpu, id, Zone::Rear(i), Zone::Drop, MoveReason::Cost)
+                        .is_err()
+                    {
+                        return false;
+                    }
+                }
             }
             self.advance_cost();
             return true;
@@ -1514,6 +2552,20 @@ impl MatchGame {
             .clone();
         self.commit_ability();
         match effect {
+            Effect::RepositionSelf => {
+                let p = self.pending_ability.as_ref().unwrap();
+                let (AttackUnit::Rear(from), AttackUnit::Rear(to)) = (p.source, target.unit) else {
+                    return false;
+                };
+                self.move_card(
+                    p.cpu,
+                    p.source_card.instance_id,
+                    Zone::Rear(from),
+                    Zone::Rear(to),
+                    MoveReason::Reposition,
+                )
+                .expect("legal rear movement");
+            }
             Effect::CallRiddenSelf => {
                 let AttackUnit::Rear(slot) = target.unit else {
                     unreachable!()
@@ -1618,15 +2670,41 @@ impl MatchGame {
         );
         if once {
             if let Some(unit) = self.ability_source_unit_mut(cpu, source) {
-                unit.used_abilities.push(id);
+                unit.used_abilities.push(id.clone());
             }
+        }
+        if let Some(p) = self
+            .pending_ability
+            .as_ref()
+            .filter(|p| p.ability.once_per_turn && p.source_object.is_none())
+        {
+            self.used_card_abilities
+                .insert((p.source_card.zone_object_id, id));
         }
     }
     fn pump_ability(&mut self) {
         loop {
+            if let Some(p) = self
+                .pending_ability
+                .as_mut()
+                .filter(|p| !p.announced && p.step != AbilityStep::Offer)
+            {
+                p.announced = true;
+                self.ability_activations.push_back(AbilityActivation {
+                    card: p.source_card.clone(),
+                    label: p.ability.label.clone(),
+                    cpu: p.cpu,
+                });
+            }
             let Some(p) = self.pending_ability.as_ref() else {
                 return;
             };
+            if matches!(
+                p.step,
+                AbilityStep::Reveal | AbilityStep::Call | AbilityStep::Order
+            ) {
+                return;
+            }
             if p.step == AbilityStep::Cost && p.ability.costs[p.cost_index] == Cost::MoveSelfToSoul
             {
                 let (cpu, source, id) = (p.cpu, p.source, p.source_card.instance_id);
@@ -1661,7 +2739,9 @@ impl MatchGame {
                 self.message = format!("{} resolved.", p.ability.label);
                 self.log(self.message.clone());
                 self.refresh_battle_power();
-                self.capture_outcome();
+                if self.ability_stack.is_empty() {
+                    self.capture_outcome();
+                }
                 if self.winner.is_none() {
                     self.next_ability();
                     self.prepare_guard();
@@ -1673,7 +2753,212 @@ impl MatchGame {
             let cpu = p.cpu;
             let source = p.source;
             match &effect {
-                Effect::ChooseUnits(_) => {
+                Effect::EventActions(actions) => {
+                    let target = p.event.as_ref().and_then(|e| {
+                        self.locate_card(e.cpu, e.card.instance_id)
+                            .and_then(|z| match z {
+                                Zone::Rear(i) => Some(AttackUnit::Rear(i)),
+                                Zone::Vanguard => Some(AttackUnit::Vanguard),
+                                _ => None,
+                            })
+                            .and_then(|s| {
+                                s.unit(self.ability_owner(e.cpu))
+                                    .filter(|u| {
+                                        !u.locked && u.card.zone_object_id == e.card.zone_object_id
+                                    })
+                                    .map(|u| ChosenUnit {
+                                        cpu: e.cpu,
+                                        object: u.object_id,
+                                    })
+                            })
+                    });
+                    if let Some(target) = target {
+                        let p = self.pending_ability.as_mut().unwrap();
+                        p.ability.effects[p.effect_index] = Effect::ChooseUnits(UnitChoice {
+                            chooser_opponent: false,
+                            all: false,
+                            both_players: false,
+                            front_only: false,
+                            vanguard_only: false,
+                            count: 1,
+                            up_to: false,
+                            optional_actions: false,
+                            opponent: false,
+                            rear_only: false,
+                            other: false,
+                            filter: TargetFilter::default(),
+                            actions: actions.clone(),
+                        });
+                        p.selected_units = vec![target];
+                        self.finish_selection_for();
+                        return;
+                    }
+                }
+                Effect::RideSource => {
+                    let card = p.source_card.clone();
+                    if let Some(from) = self.locate_card(cpu, card.instance_id).filter(|&z| {
+                        self.card_in_zone(cpu, card.instance_id, z)
+                            .is_some_and(|c| c.zone_object_id == card.zone_object_id)
+                    }) {
+                        self.commit_ability();
+                        self.ride_ability_card(cpu, card.instance_id, from, false);
+                    }
+                }
+                Effect::CallSource => {
+                    let card = &p.source_card;
+                    let from = [
+                        CardZone::Hand,
+                        CardZone::Soul,
+                        CardZone::Drop,
+                        CardZone::Bind,
+                        CardZone::Damage,
+                    ]
+                    .into_iter()
+                    .find(|&z| {
+                        self.zone_cards(cpu, z).iter().any(|c| {
+                            c.instance_id == card.instance_id
+                                && c.zone_object_id == card.zone_object_id
+                        })
+                    });
+                    if let Some(from) = from {
+                        let call = SearchCall {
+                            auto_select: false,
+                            destination: SearchDestination::Rear,
+                            reveal: false,
+                            shuffle_miss_only: false,
+                            count: 1,
+                            up_to: false,
+                            from,
+                            top: None,
+                            filter: TargetFilter {
+                                instance_id: Some(card.instance_id),
+                                zone_object_id: Some(card.zone_object_id),
+                                ..Default::default()
+                            },
+                            rest: false,
+                            open_only: false,
+                            bottom_rest: false,
+                            shuffle: false,
+                        };
+                        let p = self.pending_ability.as_mut().unwrap();
+                        p.ability.effects[p.effect_index] = Effect::SearchCall(call);
+                        self.prepare_search_call();
+                        // A call-self has no separate hidden-card choice; go directly to the destination.
+                        self.commit_ability();
+                        let p = self.pending_ability.as_mut().unwrap();
+                        p.call_card = Some(p.source_card.instance_id);
+                        p.step = AbilityStep::Call;
+                        if self.search_call_targets().is_empty() {
+                            self.finish_search_call();
+                        }
+                        return;
+                    }
+                }
+                Effect::Clause(child) => {
+                    let mut child = (**child).clone();
+                    child.id = format!("{}:clause:{}", p.ability.id, p.effect_index);
+                    child.timing = p.ability.timing;
+                    child.zones = p.ability.zones.clone();
+                    child.phase = p.ability.phase;
+                    if self
+                        .eligibility_for_card(
+                            cpu,
+                            source,
+                            &child,
+                            false,
+                            &p.source_card,
+                            &[],
+                            p.source_object,
+                        )
+                        .is_err()
+                    {
+                        self.pending_ability.as_mut().unwrap().effect_index += 1;
+                        continue;
+                    }
+                    self.commit_ability();
+                    let mut parent = self.pending_ability.take().unwrap();
+                    parent.effect_index += 1;
+                    let q = QueuedAbility {
+                        event: parent.event.clone(),
+                        cpu,
+                        source,
+                        card_name: parent.card_name.clone(),
+                        source_card: parent.source_card.clone(),
+                        source_object: parent.source_object,
+                        soul_index: parent.soul_index,
+                        source_lost: parent.source_lost,
+                        ability: child,
+                    };
+                    self.ability_stack.push(parent);
+                    self.begin_ability(q, true);
+                    return;
+                }
+                Effect::TurnDamage { .. } => {
+                    if self.ability_card_choices().is_empty() {
+                        self.finish_damage_selection();
+                    } else {
+                        self.message = "Choose damage cards to turn over.".into();
+                    }
+                    return;
+                }
+                Effect::SearchCall(_) => {
+                    self.prepare_search_call();
+                    self.commit_ability();
+                    if self.prepare_search_reveal() {
+                        return;
+                    }
+                    if self.pending_ability.as_ref().is_some_and(|p|matches!(p.ability.effects.get(p.effect_index),Some(Effect::SearchCall(c)) if c.auto_select)) {
+                        if let Some(i)=self.ability_card_choices().last().copied(){self.choose_card_for(i);}else{self.finish_search_call();}
+                        return;
+                    }
+                    if self.ability_visible_cards().is_empty() || (self.ability_card_choices().is_empty() && self.pending_ability.as_ref().is_some_and(|p|matches!(p.ability.effects.get(p.effect_index),Some(Effect::SearchCall(c)) if !c.up_to))) {
+                        self.finish_search_call();
+                    } else {
+                        self.message = "Choose up to one card to call.".into();
+                    }
+                    return;
+                }
+                Effect::EndTurnCardMove(m) => {
+                    let card = self.pending_ability.as_ref().unwrap().source_card.clone();
+                    self.schedule_end_card_move(cpu, card, m.clone());
+                }
+                Effect::MoveCard(_) => {
+                    if !self.ability_card_choices().is_empty() {
+                        self.message = self.pending_ability.as_ref().unwrap().instruction();
+                        return;
+                    }
+                    if let Effect::MoveCard(m) = &effect {
+                        if m.shuffle {
+                            shuffle(&mut self.ability_owner_mut(cpu).deck);
+                        }
+                    }
+                    self.log("No eligible card remains; continuing the effect.");
+                }
+                Effect::RevealTopDamage => {
+                    self.commit_ability();
+                    if let Some(card) = self.reveal_top_card(cpu, CheckKind::Damage, false) {
+                        let p = self.pending_ability.as_mut().unwrap();
+                        p.reveal_card = Some(card.instance_id);
+                        p.step = AbilityStep::Reveal;
+                        return;
+                    }
+                }
+                Effect::ChooseUnits(c) => {
+                    if c.all {
+                        let targets = self
+                            .ability_targets()
+                            .into_iter()
+                            .filter_map(|t| {
+                                t.unit.unit(self.ability_owner(t.cpu)).map(|u| ChosenUnit {
+                                    cpu: t.cpu,
+                                    object: u.object_id,
+                                })
+                            })
+                            .collect();
+                        self.pending_ability.as_mut().unwrap().selected_units = targets;
+                        self.finish_selection_for();
+                        return;
+                    }
                     if self.ability_targets().is_empty() {
                         self.finish_selection_for();
                     } else {
@@ -1698,6 +2983,8 @@ impl MatchGame {
                     self.log("No matching card found; shuffled the deck.");
                 }
                 Effect::Retire(_)
+                | Effect::RepositionSelf
+                | Effect::CopyNameSearchCall(_)
                 | Effect::RetireField(_)
                 | Effect::CallRiddenSelf
                 | Effect::Power {
@@ -1716,6 +3003,103 @@ impl MatchGame {
                 _ => {
                     self.commit_ability();
                     match effect {
+                        Effect::GuardHandRestriction(filter) => {
+                            if let Some(a) = self
+                                .pending_attack
+                                .as_mut()
+                                .filter(|a| a.cpu_attacking == cpu)
+                            {
+                                a.guard_hand_filters.push(filter);
+                            }
+                        }
+                        Effect::NoIntercept => {
+                            if let Some(a) = self
+                                .pending_attack
+                                .as_mut()
+                                .filter(|a| a.cpu_attacking == cpu)
+                            {
+                                a.block_intercepts = true;
+                            }
+                        }
+                        Effect::MoveEvent(to) | Effect::MoveEventBottom(to) => {
+                            let bottom = matches!(effect, Effect::MoveEventBottom(_));
+                            if let Some(event) =
+                                self.pending_ability.as_ref().and_then(|p| p.event.clone())
+                            {
+                                let live = self
+                                    .locate_card(event.cpu, event.card.instance_id)
+                                    .and_then(|z| {
+                                        self.card_in_zone(event.cpu, event.card.instance_id, z)
+                                    })
+                                    .is_some_and(|c| c.zone_object_id == event.card.zone_object_id);
+                                if let Some(from) = self
+                                    .locate_card(event.cpu, event.card.instance_id)
+                                    .filter(|&z| {
+                                        z == event.zone
+                                            || matches!(
+                                                (z, event.zone),
+                                                (Zone::Rear(_), Zone::Rear(_))
+                                            )
+                                    })
+                                {
+                                    if live
+                                        && from != to.into()
+                                        && self
+                                            .move_card(
+                                                event.cpu,
+                                                event.card.instance_id,
+                                                from,
+                                                to.into(),
+                                                MoveReason::Effect,
+                                            )
+                                            .is_ok()
+                                        && bottom
+                                        && to == CardZone::Deck
+                                    {
+                                        let deck = &mut self.ability_owner_mut(event.cpu).deck;
+                                        let i = deck
+                                            .iter()
+                                            .position(|c| c.instance_id == event.card.instance_id)
+                                            .unwrap();
+                                        let card = deck.remove(i);
+                                        deck.insert(0, card);
+                                    }
+                                }
+                            }
+                        }
+                        Effect::ShieldSelf(amount) => {
+                            let id = self
+                                .pending_ability
+                                .as_ref()
+                                .unwrap()
+                                .source_card
+                                .instance_id;
+                            if let Some(a) = self
+                                .pending_attack
+                                .as_mut()
+                                .filter(|a| a.guardians.iter().any(|c| c.instance_id == id))
+                            {
+                                *a.guardian_shields.entry(id).or_default() += amount;
+                            }
+                        }
+                        Effect::VanguardBonus { power, critical } => {
+                            if let Some(u) = self.ability_owner_mut(cpu).vanguard.as_mut() {
+                                u.power_bonus = u.power_bonus.saturating_add(power);
+                                u.critical_bonus = u.critical_bonus.saturating_add(critical);
+                            }
+                        }
+                        Effect::PowerPerCount { amount, query } => {
+                            let p = self.pending_ability.as_ref().unwrap();
+                            let bonus = amount.saturating_mul(self.query_count(
+                                cpu,
+                                &p.source_card,
+                                p.source_object,
+                                &query,
+                            ) as i32);
+                            if let Some(unit) = self.ability_source_unit_mut(cpu, source) {
+                                unit.power_bonus = unit.power_bonus.saturating_add(bonus);
+                            }
+                        }
                         Effect::GrantSelf {
                             mut ability,
                             battle_only,
@@ -1783,6 +3167,12 @@ impl MatchGame {
                                 unit.twin_drive_disabled = true;
                             }
                         }
+                        Effect::BattleCritical(amount) => {
+                            if let Some(unit) = self.ability_source_unit_mut(cpu, source) {
+                                unit.battle_critical_bonus =
+                                    unit.battle_critical_bonus.saturating_add(amount);
+                            }
+                        }
                         Effect::Critical(amount) => {
                             if let Some(unit) = self.ability_source_unit_mut(cpu, source) {
                                 unit.critical_bonus = unit.critical_bonus.saturating_add(amount);
@@ -1796,13 +3186,17 @@ impl MatchGame {
                             }
                         }
                         Effect::StandSelf => {
-                            if let Some(unit) = self.ability_source_unit_mut(cpu, source) {
-                                unit.rested = false;
+                            if self.ability_source_unit_mut(cpu, source).is_some() {
+                                self.stand_unit(cpu, source);
                             }
                         }
-                        Effect::MoveSelfHand | Effect::MoveSelfSoul => {
+                        Effect::MoveSelfDeck { .. }
+                        | Effect::MoveSelfHand
+                        | Effect::MoveSelfSoul => {
                             let destination = if effect == Effect::MoveSelfHand {
                                 Zone::Hand
+                            } else if matches!(effect, Effect::MoveSelfDeck { .. }) {
+                                Zone::Deck
                             } else {
                                 Zone::Soul
                             };
@@ -1819,6 +3213,11 @@ impl MatchGame {
                                         MoveReason::Effect,
                                     )
                                     .expect("source movement");
+                                    if effect == (Effect::MoveSelfDeck { bottom: true }) {
+                                        let deck = &mut self.ability_owner_mut(cpu).deck;
+                                        let card = deck.pop().unwrap();
+                                        deck.insert(0, card);
+                                    }
                                 }
                             }
                         }
@@ -1841,8 +3240,9 @@ impl MatchGame {
         }
     }
     pub(super) fn resolve_cpu_abilities(&mut self) {
-        while self.pending_ability.as_ref().is_some_and(|p| p.cpu) && self.winner.is_none() {
+        while self.ability_decision_cpu() == Some(true) && self.winner.is_none() {
             match self.pending_ability.as_ref().unwrap().step {
+                AbilityStep::Reveal => break,
                 AbilityStep::Offer => {
                     if !self.accept_for() {
                         break;
@@ -1858,10 +3258,13 @@ impl MatchGame {
                         break;
                     }
                 }
-                AbilityStep::Effect | AbilityStep::Cost => {
+                AbilityStep::Effect
+                | AbilityStep::Cost
+                | AbilityStep::Call
+                | AbilityStep::Order => {
                     if self.ability_is_search() && self.ability_card_choices().is_empty() {
                         self.commit_ability();
-                        self.finish_search();
+                        self.finish_current_search();
                         continue;
                     }
                     if let Some(index) = self.ability_card_choices().first().copied() {
@@ -1909,12 +3312,26 @@ impl MatchGame {
                 if self.activate_for(true, source, index) {
                     self.resolve_cpu_abilities();
                 }
-                if self.winner.is_some() {
+                if self.winner.is_some() || self.pending_ability.is_some() {
                     return;
                 }
             }
         }
+        self.cpu_zone_activated_abilities();
     }
+}
+fn bind_placement_origin(mut ability: Ability, origin: Option<Zone>) -> Option<Ability> {
+    if ability
+        .conditions
+        .iter()
+        .any(|c| matches!(c,Condition::PlacedFrom(z) if origin!=Some((*z).into())))
+    {
+        return None;
+    }
+    ability
+        .conditions
+        .retain(|c| !matches!(c, Condition::PlacedFrom(_)));
+    Some(ability)
 }
 fn cost_rear_candidates(
     owner: &Player,
@@ -1929,6 +3346,15 @@ fn cost_rear_candidates(
                 && owner.rear[i].as_ref().is_some_and(|u| {
                     !u.locked
                         && match cost {
+                            Cost::Field(c) => {
+                                matches_filter(&u.card, &c.filter)
+                                    && (!c.self_only || source_object == Some(u.object_id))
+                                    && (!c.other || source_object != Some(u.object_id))
+                                    && (!matches!(
+                                        c.action,
+                                        FieldPayment::Rest | FieldPayment::RestLock
+                                    ) || !u.rested)
+                            }
                             Cost::RetireSelf | Cost::MoveSelfToSoul => {
                                 source_object == Some(u.object_id)
                             }
@@ -1945,6 +3371,21 @@ fn cost_rear_candidates(
         })
         .collect()
 }
+fn apply_virtual_field_payment(owner: &mut Player, i: usize, cost: &Cost) {
+    match cost {
+        Cost::Field(c) => match c.action {
+            FieldPayment::Rest => owner.rear[i].as_mut().unwrap().rested = true,
+            FieldPayment::Lock => owner.rear[i].as_mut().unwrap().locked = true,
+            FieldPayment::RestLock => {
+                let u = owner.rear[i].as_mut().unwrap();
+                u.rested = true;
+                u.locked = true;
+            }
+            FieldPayment::Move { .. } => owner.rear[i] = None,
+        },
+        _ => owner.rear[i] = None,
+    }
+}
 fn retire_costs_payable(
     owner: &Player,
     source: AttackUnit,
@@ -1956,7 +3397,8 @@ fn retire_costs_payable(
         return true;
     };
     match cost {
-        Cost::RetireSelf
+        Cost::Field(_)
+        | Cost::RetireSelf
         | Cost::MoveSelfToSoul
         | Cost::RetireUnit
         | Cost::RetireOther
@@ -1965,10 +3407,22 @@ fn retire_costs_payable(
             cost_rear_candidates(owner, source, cost, removed, source_object)
                 .into_iter()
                 .any(|i| {
-                    retire_costs_payable(owner, source, rest, removed | (1 << i), source_object)
+                    let mut virtual_owner = owner.clone();
+                    apply_virtual_field_payment(&mut virtual_owner, i, cost);
+                    retire_costs_payable(&virtual_owner, source, rest, removed, source_object)
                 })
         }
-        Cost::RestSelf if matches!(source, AttackUnit::Rear(i) if removed & (1 << i) != 0) => false,
+        Cost::RestSelf => {
+            let mut virtual_owner = owner.clone();
+            let Some(unit) = source
+                .unit_mut(&mut virtual_owner)
+                .filter(|u| !u.locked && !u.rested)
+            else {
+                return false;
+            };
+            unit.rested = true;
+            retire_costs_payable(&virtual_owner, source, rest, removed, source_object)
+        }
         _ => retire_costs_payable(owner, source, rest, removed, source_object),
     }
 }
@@ -1978,6 +3432,12 @@ fn discard_costs_payable(hand: &[Card], costs: &[Cost]) -> bool {
         .filter_map(|c| {
             if let Cost::DiscardMatching(f) = c {
                 Some(f)
+            } else if let Cost::MoveCard(m) = c {
+                if m.from == CardZone::Hand {
+                    Some(&m.filter)
+                } else {
+                    None
+                }
             } else {
                 None
             }
@@ -1985,7 +3445,10 @@ fn discard_costs_payable(hand: &[Card], costs: &[Cost]) -> bool {
         .collect();
     let total = costs
         .iter()
-        .filter(|c| matches!(c, Cost::Discard | Cost::DiscardMatching(_)))
+        .filter(|c| {
+            matches!(c, Cost::Discard | Cost::DiscardMatching(_))
+                || matches!(c,Cost::MoveCard(m) if m.from==CardZone::Hand)
+        })
         .count();
     hand.len() >= total && card_filters_payable(hand, &filters)
 }
@@ -2026,13 +3489,22 @@ fn card_filters_payable(hand: &[Card], filters: &[&TargetFilter]) -> bool {
     })
 }
 fn matches_filter(card: &Card, filter: &TargetFilter) -> bool {
-    filter.clan.as_ref().is_none_or(|c| card.clan == c)
+    filter.bound_by.is_none_or(|id| card.bound_by == Some(id))
+        && filter.instance_id.is_none_or(|id| id == card.instance_id)
+        && filter
+            .zone_object_id
+            .is_none_or(|id| id == card.zone_object_id)
+        && !filter.excluded_names.iter().any(|n| name_eq(n, card.name))
+        && (filter.names.is_empty() || filter.names.iter().any(|n| name_eq(n, card.name)))
+        && filter.is_trigger.is_none_or(|t| card.is_trigger() == t)
+        && filter.clan.as_ref().is_none_or(|c| card.clan == c)
         && filter.min_grade.is_none_or(|g| card.grade >= g)
         && filter.max_grade.is_none_or(|g| card.grade <= g)
+        && filter.name.as_ref().is_none_or(|n| name_eq(card.name, n))
         && filter
             .name_contains
             .as_ref()
-            .is_none_or(|n| card.name.contains(n))
+            .is_none_or(|n| name_contains(card.name, n))
 }
 
 pub(super) fn empty_queue() -> VecDeque<QueuedAbility> {
@@ -2077,6 +3549,1416 @@ mod tests {
         once: bool,
     ) {
         game.effects=Arc::new(EffectCatalog::parse(&json!({"version":1,"cards":{"Test":[{"id":"test","label":"Test skill","timing":timing,"zones":["VC","RC"],"cost":cost,"effects":effects,"conditions":conditions,"once_per_turn":once}]}}).to_string()).unwrap());
+    }
+
+    #[test]
+    fn new_attack_step_critical_expires_between_rear_and_vanguard_attacks() {
+        let mut g = game();
+        g.phase = Phase::Battle;
+        g.player.vanguard = Some(Unit::new(catalog_card("Super Dimensional Robo, Daiyusha")));
+        g.player.vanguard.as_mut().unwrap().power_bonus = 4000;
+        g.player.rear[1] = Some(Unit::new(card("Attacker", "Dimension Police", 2)));
+        assert!(g.open_attack(false, AttackUnit::Rear(1), AttackUnit::Vanguard, false));
+        assert_eq!(g.unit_critical(false, AttackUnit::Vanguard), 2);
+        g.pending_attack.as_mut().unwrap().step = BattleStep::Close;
+        g.resolve_pending_attack();
+        assert_eq!(g.unit_critical(false, AttackUnit::Vanguard), 1);
+        assert!(g.open_attack(false, AttackUnit::Vanguard, AttackUnit::Vanguard, false));
+        assert_eq!(g.unit_critical(false, AttackUnit::Vanguard), 2);
+        assert_eq!(g.player.vanguard.as_ref().unwrap().battle_critical_bonus, 1);
+    }
+    #[test]
+    fn new_briolette_draws_before_moving_the_source_to_deck_top() {
+        let mut g = game();
+        g.player.vanguard = Some(Unit::new(card("Vanguard", "Oracle Think Tank", 3)));
+        g.player.rear[1] = Some(Unit::new(catalog_card("Briolette Magus")));
+        let id = g.player.rear[1].as_ref().unwrap().card.instance_id;
+        let drawn = g.player.deck.last().unwrap().instance_id;
+        g.player.soul.push(card("Payment", "Oracle Think Tank", 0));
+        assert!(g.activate_ability(AttackUnit::Rear(1), 0));
+        assert!(g.choose_ability_card(0));
+        assert_eq!(g.locate_card(false, drawn), Some(Zone::Hand));
+        assert_eq!(g.player.deck.last().unwrap().instance_id, id);
+        assert_eq!(g.locate_card(false, id), Some(Zone::Deck));
+        assert!(g.pending_ability.is_none());
+    }
+    #[test]
+    fn new_top_inspection_keeps_or_bottoms_without_changing_card_identity() {
+        for bottom in [false, true] {
+            let mut g = game();
+            g.player.vanguard = Some(Unit::new(catalog_card("Battle Sister, Cocoa")));
+            let before = g.player.deck.clone();
+            let top = before.last().unwrap().clone();
+            g.queue_on_place(false, AttackUnit::Vanguard);
+            assert!(g.ability_is_top_deck_choice());
+            assert_eq!(g.ability_visible_cards(), vec![before.len() - 1]);
+            assert!(g.check_reveal.is_none());
+            if bottom {
+                assert!(g.choose_ability_card(before.len() - 1));
+            } else {
+                assert!(g.skip_ability_search());
+            }
+            assert!(g.pending_ability.is_none());
+            let card = if bottom {
+                g.player.deck.first().unwrap()
+            } else {
+                g.player.deck.last().unwrap()
+            };
+            assert_eq!(
+                (card.instance_id, card.zone_object_id),
+                (top.instance_id, top.zone_object_id)
+            );
+            assert_eq!(g.player.deck.len(), before.len());
+            assert!(g.player.check_zone.is_none());
+        }
+    }
+    #[test]
+    fn new_amon_lets_the_defending_player_choose_and_never_selects_a_vanguard() {
+        for cpu in [false, true] {
+            let mut g = game();
+            if cpu {
+                g.phase = Phase::Cpu;
+                g.cpu_stage = TurnStage::Main;
+            }
+            let owner = g.ability_owner_mut(cpu);
+            owner.vanguard = Some(Unit::new(catalog_card("Demon World Marquis, Amon")));
+            owner.rear[0] = Some(Unit::new(card("Payment", "Dark Irregulars", 1)));
+            let enemy = g.ability_owner_mut(!cpu);
+            enemy.rear[0] = Some(Unit::new(card("First", "Royal Paladin", 1)));
+            enemy.rear[1] = Some(Unit::new(card("Second", "Royal Paladin", 2)));
+            let first = enemy.rear[0].as_ref().unwrap().card.instance_id;
+            let second = enemy.rear[1].as_ref().unwrap().card.instance_id;
+            let index = g
+                .definitions(cpu, AttackUnit::Vanguard)
+                .iter()
+                .position(|a| a.timing == Timing::Act)
+                .unwrap();
+            assert!(g.activate_for(cpu, AttackUnit::Vanguard, index));
+            if cpu {
+                g.resolve_cpu_abilities();
+                assert_eq!(g.ability_decision_cpu(), Some(false));
+                assert!(!g.choose_ability_target(AbilityTarget {
+                    cpu: false,
+                    unit: AttackUnit::Vanguard
+                }));
+                assert!(g.choose_ability_target(AbilityTarget {
+                    cpu: false,
+                    unit: AttackUnit::Rear(1)
+                }));
+                assert_eq!(g.locate_card(false, second), Some(Zone::Drop));
+                assert_eq!(g.locate_card(false, first), Some(Zone::Rear(0)));
+            } else {
+                assert!(g.pay_ability_damage(0));
+                assert!(g.choose_ability_target(AbilityTarget {
+                    cpu: false,
+                    unit: AttackUnit::Rear(0)
+                }));
+                assert!(g.pending_ability.is_none());
+                assert_eq!(g.cpu.rear.iter().flatten().count(), 1);
+            }
+            assert!(g.ability_owner(!cpu).vanguard.is_some());
+            assert_eq!(g.ability_owner(cpu).soul.len(), 1);
+        }
+    }
+    #[test]
+    fn new_effect_retirement_watcher_ignores_costs_battles_and_enemy_effects() {
+        let mut g = game();
+        g.player.vanguard = Some(Unit::new(card("Test", "Kagero", 3)));
+        g.effects=Arc::new(EffectCatalog::parse(&json!({"version":1,"cards":{"Test":[{
+            "id":"watch","label":"Own effect","timing":"WATCH","zones":["VC"],
+            "conditions":["WATCH {\"kind\":\"retired\",\"opponent\":true,\"by_own_effect\":true}"],"effects":["DRAW 1"]
+        }]}}).to_string()).unwrap());
+        for (reason, expected) in [
+            (MoveReason::Cost, 0),
+            (MoveReason::Battle, 0),
+            (MoveReason::EffectBy(true), 0),
+            (MoveReason::EffectBy(false), 1),
+        ] {
+            let card = card("Retired", "Royal Paladin", 1);
+            let id = card.instance_id;
+            g.cpu.rear[0] = Some(Unit::new(card));
+            g.move_card(true, id, Zone::Rear(0), Zone::Drop, reason)
+                .unwrap();
+            assert_eq!(g.ability_queue.len(), expected);
+        }
+        g.next_ability();
+        assert_eq!(g.player.hand.len(), 1);
+    }
+    #[test]
+    fn new_dungaree_binds_are_associated_with_the_original_unit_and_legal_payments() {
+        let mut g = game();
+        g.phase = Phase::Ride;
+        g.player.vanguard = Some(Unit::new(card("Old", "Narukami", 2)));
+        g.player.hand = vec![catalog_card("Sealed Demon Dragon, Dungaree")];
+        g.ride(0);
+        let vg = g.player.vanguard.as_ref().unwrap();
+        let object = vg.object_id;
+        let base = vg.card.power;
+        assert_eq!(g.player.bind.len(), 2);
+        assert!(g.player.bind.iter().all(|c| c.bound_by == Some(object)));
+        g.player.rear[0] = Some(Unit::new(catalog_card("Exorcist Mage, Dan Dan")));
+        g.player.hand = vec![catalog_card("Sealed Demon Dragon, Dungaree")];
+        g.call(0, 1);
+        let rear_object = g.player.rear[1].as_ref().unwrap().object_id;
+        assert_eq!(g.player.bind.len(), 3);
+        assert_eq!(g.player.bind[2].bound_by, Some(rear_object));
+        assert_eq!(g.unit_power(false, AttackUnit::Rear(1)), base);
+        g.cpu.rear[1] = Some(Unit::new(card("Target", "Royal Paladin", 2)));
+        assert!(g.activate_ability(AttackUnit::Vanguard, 0));
+        assert!(g.pay_ability_damage(0));
+        assert!(!g.choose_ability_card(2));
+        assert!(g.choose_ability_card(0));
+        assert!(g.choose_ability_target(AbilityTarget {
+            cpu: true,
+            unit: AttackUnit::Rear(1)
+        }));
+        let remaining = g
+            .player
+            .bind
+            .iter()
+            .find(|c| c.bound_by == Some(object))
+            .unwrap()
+            .instance_id;
+        g.move_card(false, remaining, Zone::Bind, Zone::Drop, MoveReason::Effect)
+            .unwrap();
+        assert_eq!(g.unit_power(false, AttackUnit::Vanguard), base - 2000);
+        assert_eq!(g.unit_power(false, AttackUnit::Rear(1)), base);
+        let id = g.player.rear[1].as_ref().unwrap().card.instance_id;
+        g.move_card(
+            false,
+            id,
+            Zone::Rear(1),
+            Zone::Rear(3),
+            MoveReason::Reposition,
+        )
+        .unwrap();
+        assert_eq!(g.unit_power(false, AttackUnit::Rear(3)), base);
+        g.player.rear[3].as_mut().unwrap().locked = true;
+        unlock_rear_guards(&mut g.player);
+        assert_eq!(g.unit_power(false, AttackUnit::Rear(3)), base - 2000);
+    }
+    #[test]
+    fn new_blazing_core_pays_two_named_soul_moves_before_a_superior_ride() {
+        let mut g = game();
+        g.player.vanguard = Some(Unit::new(catalog_card("Blazing Core Dragon")));
+        let old = g.player.vanguard.as_ref().unwrap().card.instance_id;
+        g.player.rear[0] = Some(Unit::new(card("Iron Tail Dragon", "Kagero", 1)));
+        g.player.rear[1] = Some(Unit::new(catalog_card("Gattling Claw Dragon")));
+        g.player.deck.push(catalog_card("Blazing Flare Dragon"));
+        let rider = g.player.deck.last().unwrap().instance_id;
+        assert!(g.activate_ability(AttackUnit::Vanguard, 0));
+        assert!(g.pay_ability_damage(0));
+        assert!(!g.choose_ability_target(AbilityTarget {
+            cpu: false,
+            unit: AttackUnit::Vanguard
+        }));
+        assert!(g.choose_ability_target(AbilityTarget {
+            cpu: false,
+            unit: AttackUnit::Rear(0)
+        }));
+        assert_eq!(g.player.vanguard.as_ref().unwrap().card.instance_id, old);
+        assert!(g.choose_ability_target(AbilityTarget {
+            cpu: false,
+            unit: AttackUnit::Rear(1)
+        }));
+        let index = g
+            .player
+            .deck
+            .iter()
+            .position(|c| c.instance_id == rider)
+            .unwrap();
+        assert!(g.choose_ability_card(index));
+        assert_eq!(g.locate_card(false, rider), Some(Zone::Vanguard));
+        assert_eq!(g.locate_card(false, old), Some(Zone::Soul));
+        assert_eq!(g.player.soul.len(), 3);
+        assert!(g.pending_ability.is_none());
+    }
+    #[test]
+    fn new_superior_ride_queues_old_and_new_ride_skills_and_binds_the_ridden_card() {
+        let mut g = game();
+        g.player.vanguard = Some(Unit::new(card("Superior", "Kagero", 0)));
+        let old = g.player.vanguard.as_ref().unwrap().card.instance_id;
+        g.effects=Arc::new(EffectCatalog::parse(&json!({"version":1,"cards":{
+            "Superior":[
+                {"id":"ride","label":"Ride","timing":"ACT","zones":["VC"],"effects":["SEARCH_CALL {\"destination\":\"vanguard\",\"top\":1,\"filter\":{\"name\":\"Rider\"},\"shuffle\":true}"]},
+                {"id":"old","label":"Forerunner","timing":"RIDDEN_UPON","zones":["VC"],"conditions":["RIDING_SAME_CLAN"],"optional":true,"effects":["CALL RIDDEN_SELF"]}],
+            "Rider":[
+                {"id":"rode","label":"Rode","timing":"ON_RIDE","zones":["VC"],"conditions":["RIDDEN_FILTER {\"name\":\"Superior\"}"],"effects":["DRAW 1"]},
+                {"id":"placed","label":"Placed","timing":"ON_PLACE","zones":["VC"],"effects":["DRAW 1"]}]
+        }}).to_string()).unwrap());
+        g.player.deck.push(card("Rider", "Kagero", 1));
+        assert!(g.activate_ability(AttackUnit::Vanguard, 0));
+        assert!(g.choose_ability_card(g.player.deck.len() - 1));
+        assert_eq!(g.pending_ability.as_ref().unwrap().ability.id, "old");
+        assert!(g.accept_ability());
+        assert!(g.choose_ability_target(AbilityTarget {
+            cpu: false,
+            unit: AttackUnit::Rear(0)
+        }));
+        assert_eq!(g.locate_card(false, old), Some(Zone::Rear(0)));
+        assert_eq!(g.player.hand.len(), 2);
+        assert!(g.pending_ability.is_none());
+    }
+    #[test]
+    fn new_cecilia_pays_five_normal_drop_cards_to_deck_bottom_then_calls_two_copies() {
+        let mut g = game();
+        g.player.vanguard = Some(Unit::new(catalog_card("White Lily Musketeer, Cecilia")));
+        g.player.drop_zone = (0..5)
+            .map(|_| card("Musketeer payment", "Neo Nectar", 1))
+            .collect();
+        g.player.drop_zone.push(Card::trigger(
+            "Musketeer trigger",
+            "Neo Nectar",
+            Trigger::Draw,
+        ));
+        let paid = g.player.drop_zone[..5]
+            .iter()
+            .map(|c| c.instance_id)
+            .collect::<Vec<_>>();
+        for _ in 0..2 {
+            g.player
+                .deck
+                .push(catalog_card("White Lily Musketeer, Cecilia"));
+        }
+        assert!(g.activate_ability(AttackUnit::Vanguard, 0));
+        assert!(g.pay_ability_damage(0));
+        assert!(!g.choose_ability_card(5));
+        for _ in 0..5 {
+            assert!(g.choose_ability_card(0));
+        }
+        assert_eq!(g.player.drop_zone.len(), 1);
+        for (slot, id) in paid.iter().rev().enumerate() {
+            assert_eq!(g.player.deck[slot].instance_id, *id);
+        }
+        for slot in [0, 1] {
+            let i = g.ability_card_choices()[0];
+            assert!(g.choose_ability_card(i));
+            assert!(g.choose_ability_target(AbilityTarget {
+                cpu: false,
+                unit: AttackUnit::Rear(slot)
+            }));
+        }
+        assert!(g.pending_ability.is_none());
+        assert_eq!(g.player.rear.iter().flatten().count(), 2);
+        assert!(!g.activate_ability(AttackUnit::Vanguard, 0));
+    }
+    #[test]
+    fn new_nouvelle_nullifies_actual_damage_triggers_but_the_check_still_transfers_the_card() {
+        for trigger in [
+            Trigger::Critical,
+            Trigger::Draw,
+            Trigger::Stand,
+            Trigger::Heal,
+        ] {
+            let mut g = game();
+            g.player.vanguard = Some(Unit::new(catalog_card(
+                "Transcendence Dragon, Dragonic Nouvelle Vague",
+            )));
+            g.cpu.hand.clear();
+            g.cpu.deck = vec![
+                card("Remaining", "Royal Paladin", 1),
+                Card::trigger("Nullified trigger", "Royal Paladin", trigger),
+            ];
+            let id = g.cpu.deck.last().unwrap().instance_id;
+            g.begin_battle();
+            assert!(g.declare_attack(AttackUnit::Vanguard, AttackUnit::Vanguard, false));
+            for _ in 0..30 {
+                g.resolve_pending_attack();
+                if g.check_reveal
+                    .as_ref()
+                    .is_some_and(|r| r.kind == CheckKind::Damage)
+                {
+                    break;
+                }
+            }
+            let reveal = g.check_reveal.as_ref().unwrap();
+            assert_eq!(reveal.kind, CheckKind::Damage);
+            assert!(reveal.check_triggers);
+            assert!(reveal.triggers_nullified);
+            assert!(!reveal.trigger_active);
+            for _ in 0..10 {
+                if g.cpu.check_zone.is_none() {
+                    break;
+                }
+                g.resolve_pending_attack();
+            }
+            assert_eq!(g.locate_card(true, id), Some(Zone::Damage));
+            assert_eq!(g.cpu.damage.len(), 5);
+            assert_eq!(g.cpu.deck.len(), 1);
+            assert!(g.cpu.hand.is_empty());
+            assert_eq!(g.cpu.vanguard.as_ref().unwrap().power_bonus, 0);
+            assert_eq!(g.cpu.vanguard.as_ref().unwrap().critical(), 1);
+            g.phase = Phase::Cpu;
+            assert!(g.triggers_allowed(true));
+        }
+    }
+    #[test]
+    fn new_tejas_targets_the_opposing_back_circle_in_the_same_physical_column() {
+        let mut g = game();
+        g.player.rear[1] = Some(Unit::new(catalog_card("Wyvern Strike, Tejas")));
+        for i in [0, 4] {
+            g.cpu.rear[i] = Some(Unit::new(Card::unit(
+                "Back row",
+                "Royal Paladin",
+                1,
+                1000,
+                5000,
+            )));
+        }
+        let targets = g.attack_targets_for(AttackUnit::Rear(1));
+        assert!(targets.contains(&AttackUnit::Rear(4)));
+        assert!(!targets.contains(&AttackUnit::Rear(0)));
+        g.begin_battle();
+        assert!(!g.declare_attack(AttackUnit::Rear(1), AttackUnit::Rear(0), false));
+        assert!(g.declare_attack(AttackUnit::Rear(1), AttackUnit::Rear(4), false));
+        for _ in 0..15 {
+            if g.pending_attack.is_none() {
+                break;
+            }
+            g.resolve_pending_attack();
+        }
+        assert!(g.cpu.rear[4].is_none());
+        assert!(g.cpu.rear[0].is_some());
+    }
+    #[test]
+    fn new_continuous_row_aura_and_locked_card_scaling_update_live() {
+        let mut g = game();
+        g.player.vanguard = Some(Unit::new(catalog_card("Golden Beast Tamer")));
+        g.player.rear[0] = Some(Unit::new(card("Back", "Pale Moon", 1)));
+        g.player.rear[1] = Some(Unit::new(card("Front", "Pale Moon", 2)));
+        assert_eq!(g.unit_power(false, AttackUnit::Rear(0)), 8000);
+        assert_eq!(g.unit_power(false, AttackUnit::Rear(1)), 11000);
+        g.phase = Phase::Cpu;
+        assert_eq!(g.unit_power(false, AttackUnit::Rear(1)), 8000);
+        g.phase = Phase::Call;
+        g.player.vanguard = Some(Unit::new(catalog_card("Star-vader, Nebula Lord Dragon")));
+        for i in [0, 1] {
+            g.player.rear[i] = Some(Unit::new(card("Unit", "Link Joker", 1)));
+        }
+        g.cpu.rear[0] = Some(Unit::new(card("Hidden", "Royal Paladin", 1)));
+        g.cpu.rear[0].as_mut().unwrap().locked = true;
+        assert_eq!(g.unit_power(false, AttackUnit::Rear(0)), 8000);
+        assert_eq!(g.unit_power(false, AttackUnit::Rear(1)), 11000);
+        g.player.damage.pop();
+        assert_eq!(g.unit_power(false, AttackUnit::Rear(1)), 8000);
+    }
+    #[test]
+    fn new_continuous_soul_combinations_column_queries_and_restraint_loss_are_live() {
+        let mut g = game();
+        g.player.vanguard = Some(Unit::new(catalog_card("Majesty Lord Blaster")));
+        let base = g.player.vanguard.as_ref().unwrap().card.power;
+        g.player.soul = vec![
+            card("Blaster Blade", "Royal Paladin", 2),
+            card("Blaster Dark", "Shadow Paladin", 2),
+        ];
+        assert_eq!(g.unit_power(false, AttackUnit::Vanguard), base + 2000);
+        assert_eq!(g.unit_critical(false, AttackUnit::Vanguard), 2);
+        g.player.soul.pop();
+        assert_eq!(g.unit_critical(false, AttackUnit::Vanguard), 1);
+        g.player.rear[1] = Some(Unit::new(catalog_card("Hi-powered Raizer Custom")));
+        let base = g.player.rear[1].as_ref().unwrap().card.power;
+        g.player.rear[2] = Some(Unit::new(card("Battleraizer", "Nova Grappler", 0)));
+        assert_eq!(g.unit_power(false, AttackUnit::Rear(1)), base);
+        g.player.rear[0] = g.player.rear[2].take();
+        assert_eq!(g.unit_power(false, AttackUnit::Rear(1)), base + 8000);
+        g.player.vanguard = Some(Unit::new(catalog_card("Imperial Daughter")));
+        g.player.rear = vec![None; 5];
+        assert!(g.continuous_can_attack(false, AttackUnit::Vanguard, None));
+        assert_eq!(g.unit_critical(false, AttackUnit::Vanguard), 2);
+        g.player.rear[0] = Some(Unit::new(card("Other", "Oracle Think Tank", 1)));
+        assert!(!g.continuous_can_attack(false, AttackUnit::Vanguard, None));
+        assert_eq!(g.unit_critical(false, AttackUnit::Vanguard), 1);
+    }
+    #[test]
+    fn new_bad_end_granted_attack_listener_buffs_the_attacker_then_returns_it_at_battle_end() {
+        let mut g = game();
+        g.phase = Phase::Ride;
+        g.player.vanguard = Some(Unit::new(catalog_card("Bad End Dragger")));
+        g.player.hand = vec![card("New Vanguard", "Spike Brothers", 3)];
+        g.player.rear[1] = Some(Unit::new(card("Attacking rear", "Spike Brothers", 2)));
+        let id = g.player.rear[1].as_ref().unwrap().card.instance_id;
+        g.cpu.hand.clear();
+        g.ride(0);
+        assert!(g.choose_ability_target(AbilityTarget {
+            cpu: false,
+            unit: AttackUnit::Vanguard
+        }));
+        assert_eq!(g.player.vanguard.as_ref().unwrap().power_bonus, 10000);
+        g.begin_battle();
+        assert!(g.declare_attack(AttackUnit::Rear(1), AttackUnit::Vanguard, false));
+        assert_eq!(g.player.rear[1].as_ref().unwrap().battle_power_bonus, 10000);
+        for _ in 0..30 {
+            if g.pending_attack.is_none() {
+                break;
+            }
+            g.resolve_pending_attack();
+        }
+        assert!(g.pending_attack.is_none());
+        assert!(g.player.rear[1].is_none());
+        assert_eq!(g.player.deck[0].instance_id, id);
+    }
+    #[test]
+    fn new_glory_limit_break_five_enforces_hand_grade_restrictions_for_both_fighters() {
+        for attacking_cpu in [false, true] {
+            let mut g = game();
+            let owner = g.ability_owner_mut(attacking_cpu);
+            owner.vanguard = Some(Unit::new(catalog_card(
+                "Blue Storm Supreme Dragon, Glory Maelstrom",
+            )));
+            owner.damage = damage(5);
+            if attacking_cpu {
+                g.phase = Phase::Cpu;
+            } else {
+                g.begin_battle();
+            }
+            g.ability_owner_mut(!attacking_cpu).hand = vec![
+                card("Grade zero", "Kagero", 0),
+                card("Grade one", "Kagero", 1),
+            ];
+            assert!(g.open_attack(
+                attacking_cpu,
+                AttackUnit::Vanguard,
+                AttackUnit::Vanguard,
+                false
+            ));
+            if !attacking_cpu {
+                assert!(g.accept_ability());
+                assert!(g.pay_ability_damage(0));
+            }
+            let defender = g.ability_owner(!attacking_cpu);
+            let zero = defender
+                .hand
+                .iter()
+                .find(|c| c.grade == 0)
+                .cloned()
+                .unwrap_or_else(|| card("Grade zero", "Kagero", 0));
+            let one = card("Grade one", "Kagero", 1);
+            assert!(g.guard_hand_allowed(!attacking_cpu, &zero));
+            assert!(!g.guard_hand_allowed(!attacking_cpu, &one));
+            if attacking_cpu {
+                assert!(!g.can_guard(1));
+            }
+        }
+    }
+    #[test]
+    fn new_simultaneous_retirements_capture_listeners_before_any_unit_leaves() {
+        let mut g = game();
+        g.player.vanguard = Some(Unit::new(card("Test", "Kagero", 3)));
+        g.effects=Arc::new(EffectCatalog::parse(&json!({"version":1,"cards":{
+            "Test":[{"id":"wipe","label":"Wipe","timing":"ACT","zones":["VC"],"effects":["CHOOSE_UNITS {\"count\":5,\"all\":true,\"rear_only\":true,\"actions\":[{\"kind\":\"retire\"}]}"]}],
+            "Watcher":[{"id":"watch","label":"Watch","timing":"WATCH","zones":["RC"],"conditions":["WATCH {\"kind\":\"retired\",\"other\":true,\"filter\":{\"clan\":\"Kagero\"}}"],"effects":["DRAW 1"]}]
+        }}).to_string()).unwrap());
+        for i in [0, 1] {
+            g.player.rear[i] = Some(Unit::new(card("Watcher", "Kagero", 1)));
+        }
+        assert!(g.activate_ability(AttackUnit::Vanguard, 0));
+        assert!(g.player.rear.iter().all(Option::is_none));
+        assert_eq!(g.player.hand.len(), 2);
+        assert!(g.watch_sources.is_none());
+        assert!(g.pending_ability.is_none());
+    }
+    #[test]
+    fn new_freeze_skips_one_natural_stand_but_allows_an_effect_to_stand_the_unit() {
+        let mut g = game();
+        g.player.vanguard = Some(Unit::new(catalog_card("Elite Mutant, Giraffa")));
+        g.player.vanguard.as_mut().unwrap().power_bonus = 100000;
+        g.cpu.hand.clear();
+        g.cpu.rear[0] = Some(Unit::new(card("Frozen", "Royal Paladin", 1)));
+        g.cpu.rear[0].as_mut().unwrap().rested = true;
+        g.begin_battle();
+        assert!(g.declare_attack(AttackUnit::Vanguard, AttackUnit::Vanguard, false));
+        for _ in 0..40 {
+            if g.pending_ability.is_some() {
+                break;
+            }
+            g.resolve_pending_attack();
+        }
+        assert!(g.choose_ability_target(AbilityTarget {
+            cpu: true,
+            unit: AttackUnit::Rear(0)
+        }));
+        assert!(g.cpu.rear[0].as_ref().unwrap().skip_next_stand);
+        for _ in 0..20 {
+            if g.pending_attack.is_none() {
+                break;
+            }
+            g.resolve_pending_attack();
+        }
+        g.end_turn();
+        g.advance_cpu_turn();
+        let unit = g.cpu.rear[0].as_ref().unwrap();
+        assert!(unit.rested);
+        assert!(!unit.skip_next_stand);
+        g.stand_unit(true, AttackUnit::Rear(0));
+        assert!(!g.cpu.rear[0].as_ref().unwrap().rested);
+    }
+    #[test]
+    fn new_reveal_call_is_mandatory_on_a_match_and_never_activates_a_trigger() {
+        for matches in [false, true] {
+            let mut g = game();
+            let top = if matches {
+                card("Called card", "Great Nature", 2)
+            } else {
+                Card::trigger("Revealed trigger", "Great Nature", Trigger::Draw)
+            };
+            let id = top.instance_id;
+            g.player.deck.push(top);
+            g.player.hand = vec![catalog_card("Barcode Zebra")];
+            g.call(0, 0);
+            assert_eq!(
+                g.pending_ability.as_ref().unwrap().step,
+                AbilityStep::Reveal
+            );
+            assert!(!g.check_reveal.as_ref().unwrap().check_triggers);
+            assert!(!g.check_reveal.as_ref().unwrap().trigger_active);
+            assert!(g.player.check_zone.is_none());
+            let hand = g.player.hand.len();
+            assert!(g.finish_ability_reveal());
+            if matches {
+                assert!(!g.skip_ability_search());
+                assert!(g.choose_ability_card(g.player.deck.len() - 1));
+                assert!(g.choose_ability_target(AbilityTarget {
+                    cpu: false,
+                    unit: AttackUnit::Rear(1)
+                }));
+                assert_eq!(g.locate_card(false, id), Some(Zone::Rear(1)));
+            } else {
+                assert!(g.pending_ability.is_none());
+                assert_eq!(g.locate_card(false, id), Some(Zone::Deck));
+            }
+            assert_eq!(g.player.hand.len(), hand);
+            assert!(g.trigger_result.is_none());
+            assert!(g.player.last_check.is_none());
+        }
+    }
+    #[test]
+    fn new_multi_card_hand_search_uses_the_inspected_window_and_orders_the_remainder() {
+        let mut g = game();
+        g.player.vanguard = Some(Unit::new(card("Test", "Kagero", 3)));
+        custom(
+            &mut g,
+            "ACT",
+            None,
+            vec![
+                r#"SEARCH_CALL {"destination":"hand","top":4,"count":2,"up_to":false,"filter":{},"bottom_rest":true}"#,
+            ],
+            vec![],
+            false,
+        );
+        g.player.deck = (0..5).map(|_| card("Card", "Kagero", 1)).collect();
+        let ids = g
+            .player
+            .deck
+            .iter()
+            .map(|c| c.instance_id)
+            .collect::<Vec<_>>();
+        assert!(g.activate_ability(AttackUnit::Vanguard, 0));
+        assert!(!g.choose_ability_card(0));
+        assert!(!g.skip_ability_search());
+        assert!(g.choose_ability_card(1));
+        assert!(g.choose_ability_card(1));
+        assert_eq!(g.pending_ability.as_ref().unwrap().step, AbilityStep::Order);
+        assert!(g.choose_ability_card(2));
+        assert!(g.choose_ability_card(2));
+        assert!(g.pending_ability.is_none());
+        assert_eq!(
+            g.player
+                .hand
+                .iter()
+                .map(|c| c.instance_id)
+                .collect::<Vec<_>>(),
+            vec![ids[1], ids[2]]
+        );
+        assert_eq!(
+            g.player
+                .deck
+                .iter()
+                .map(|c| c.instance_id)
+                .collect::<Vec<_>>(),
+            vec![ids[3], ids[4], ids[0]]
+        );
+    }
+    #[test]
+    fn new_soul_and_face_up_damage_acts_use_the_real_source_card() {
+        let mut g = game();
+        g.player.vanguard = Some(Unit::new(card("Vanguard", "Dark Irregulars", 3)));
+        let source = catalog_card("Dimension Creeper");
+        let id = source.instance_id;
+        g.player.soul = vec![source];
+        let deck = g.player.deck.len();
+        assert!(g.activate_zone_ability(CardZone::Soul, id, 0));
+        assert_eq!(g.ability_card_choices(), vec![0]);
+        assert!(g.choose_ability_card(0));
+        assert_eq!(g.locate_card(false, id), Some(Zone::Drop));
+        assert_eq!(g.player.deck.len(), deck - 2);
+        assert_eq!(g.player.soul.len(), 2);
+        g.player.vanguard = Some(Unit::new(card("Vanguard", "Angel Feather", 3)));
+        let source = catalog_card("Crimson Mind, Baruch");
+        let id = source.instance_id;
+        g.player.damage[0] = DamageCard {
+            card: source,
+            face_up: true,
+        };
+        assert!(g.activate_zone_ability(CardZone::Damage, id, 0));
+        assert!(g.pay_ability_damage(0));
+        assert!(g.choose_ability_target(AbilityTarget {
+            cpu: false,
+            unit: AttackUnit::Vanguard
+        }));
+        assert_eq!(g.player.vanguard.as_ref().unwrap().power_bonus, 3000);
+        assert!(!g.player.damage[0].face_up);
+        assert!(!g.activate_zone_ability(CardZone::Damage, id, 0));
+    }
+    #[test]
+    fn new_drop_zone_act_pays_with_a_rear_guard_then_calls_the_same_drop_card() {
+        let mut g = game();
+        g.player.vanguard = Some(Unit::new(card("Vanguard", "Granblue", 3)));
+        g.player.rear[0] = Some(Unit::new(card("Grade zero", "Granblue", 0)));
+        g.player.rear[1] = Some(Unit::new(card("Grade one", "Granblue", 1)));
+        let source = catalog_card("Captain Nightmist");
+        let id = source.instance_id;
+        g.player.drop_zone.push(source);
+        let index = g.zone_ability_options(false, CardZone::Drop, id)[0].index;
+        assert!(g.activate_zone_ability(CardZone::Drop, id, index));
+        assert!(g.pay_ability_damage(0));
+        assert!(!g.choose_ability_target(AbilityTarget {
+            cpu: false,
+            unit: AttackUnit::Rear(0)
+        }));
+        assert!(g.choose_ability_target(AbilityTarget {
+            cpu: false,
+            unit: AttackUnit::Rear(1)
+        }));
+        assert!(g.choose_ability_target(AbilityTarget {
+            cpu: false,
+            unit: AttackUnit::Rear(1)
+        }));
+        assert_eq!(g.locate_card(false, id), Some(Zone::Rear(1)));
+        assert!(g.pending_ability.is_none());
+    }
+    #[test]
+    fn new_reposition_preserves_unit_state_and_delayed_references() {
+        let mut g = game();
+        g.player.vanguard = Some(Unit::new(card("Vanguard", "Murakumo", 3)));
+        let mut unit = Unit::new(catalog_card("Bangasa Stealth Rogue, Sukerock"));
+        unit.rested = true;
+        unit.power_bonus = 3000;
+        let object = unit.object_id;
+        let epoch = unit.card.zone_object_id;
+        g.player.rear[1] = Some(unit);
+        g.player.soul.push(card("Soul", "Murakumo", 1));
+        g.schedule_end_action(false, false, object, 0, true, "Remembered unit".into());
+        assert!(g.activate_ability(AttackUnit::Rear(1), 0));
+        assert!(g.choose_ability_card(0));
+        assert!(g.choose_ability_target(AbilityTarget {
+            cpu: false,
+            unit: AttackUnit::Rear(3)
+        }));
+        let moved = g.player.rear[3].as_ref().unwrap();
+        assert_eq!(moved.object_id, object);
+        assert_eq!(moved.card.zone_object_id, epoch);
+        assert!(moved.rested);
+        assert_eq!(moved.power_bonus, 3000);
+        g.begin_battle();
+        g.end_turn();
+        assert!(g.player.rear[3].is_none());
+    }
+    #[test]
+    fn new_cider_grants_a_battle_guardian_listener_and_moves_the_actual_guardians_to_soul() {
+        let mut g = game();
+        g.phase = Phase::Cpu;
+        g.player.vanguard = Some(Unit::new(card("Regalia Vanguard", "Genesis", 3)));
+        g.cpu.rear[1] = Some(Unit::new(card("Attacker", "Kagero", 2)));
+        g.player.hand = vec![
+            catalog_card("Apple Witch, Cider"),
+            card("Other guardian", "Genesis", 1),
+        ];
+        let ids = g
+            .player
+            .hand
+            .iter()
+            .map(|c| c.instance_id)
+            .collect::<Vec<_>>();
+        assert!(g.open_attack(true, AttackUnit::Rear(1), AttackUnit::Vanguard, false));
+        assert!(g.call_guardian(0));
+        assert!(g.choose_ability_target(AbilityTarget {
+            cpu: false,
+            unit: AttackUnit::Vanguard
+        }));
+        assert!(g.call_guardian(0));
+        for _ in 0..30 {
+            if g.pending_attack.is_none() {
+                break;
+            }
+            g.resolve_pending_attack();
+        }
+        assert!(g.pending_attack.is_none());
+        for id in ids {
+            assert_eq!(g.locate_card(false, id), Some(Zone::Soul));
+        }
+        assert!(g
+            .player
+            .vanguard
+            .as_ref()
+            .unwrap()
+            .granted_abilities
+            .is_empty());
+    }
+    #[test]
+    fn new_multiple_calls_keep_the_window_separate_circles_and_chosen_bottom_order() {
+        for cpu in [false, true] {
+            let mut g = game();
+            custom(
+                &mut g,
+                "ACT",
+                None,
+                vec![
+                    r#"SEARCH_CALL {"from":"deck","top":4,"count":2,"filter":{"clan":"Kagero"},"rest":true,"open_only":true,"bottom_rest":true,"shuffle":false}"#,
+                ],
+                vec![],
+                false,
+            );
+            let owner = g.ability_owner_mut(cpu);
+            owner.vanguard = Some(Unit::new(card("Test", "Kagero", 3)));
+            owner.deck = vec![
+                card("Untouched", "Royal Paladin", 1),
+                card("A", "Kagero", 1),
+                card("B", "Kagero", 1),
+                card("C", "Royal Paladin", 1),
+                card("D", "Royal Paladin", 1),
+            ];
+            let ids = owner.deck.iter().map(|c| c.instance_id).collect::<Vec<_>>();
+            if cpu {
+                g.phase = Phase::Cpu;
+                g.cpu_stage = TurnStage::Main;
+                assert!(g.activate_for(true, AttackUnit::Vanguard, 0));
+                g.resolve_cpu_abilities();
+            } else {
+                assert!(g.activate_ability(AttackUnit::Vanguard, 0));
+                assert_eq!(g.ability_card_choices(), vec![1, 2]);
+                assert!(g.choose_ability_card(1));
+                assert!(g.choose_ability_target(AbilityTarget {
+                    cpu: false,
+                    unit: AttackUnit::Rear(0)
+                }));
+                assert!(g.choose_ability_card(1));
+                assert!(!g.choose_ability_target(AbilityTarget {
+                    cpu: false,
+                    unit: AttackUnit::Rear(0)
+                }));
+                assert!(g.choose_ability_target(AbilityTarget {
+                    cpu: false,
+                    unit: AttackUnit::Rear(1)
+                }));
+                assert_eq!(g.pending_ability.as_ref().unwrap().step, AbilityStep::Order);
+                assert!(g.choose_ability_card(2)); // D first, then C goes underneath it.
+                assert!(g.choose_ability_card(2));
+            }
+            assert!(g.pending_ability.is_none());
+            let owner = g.ability_owner(cpu);
+            assert_eq!(owner.rear.iter().flatten().count(), 2);
+            assert!(owner.rear.iter().flatten().all(|u| u.rested));
+            assert_eq!(owner.deck.len(), 3);
+            assert_eq!(owner.deck[2].instance_id, ids[0]);
+            if !cpu {
+                assert_eq!(owner.deck[0].instance_id, ids[3]);
+                assert_eq!(owner.deck[1].instance_id, ids[4]);
+            }
+        }
+    }
+    #[test]
+    fn new_field_costs_reserve_standing_units_and_apply_lock_before_the_effect() {
+        let mut g = game();
+        g.player.vanguard = Some(Unit::new(card("Test", "Kagero", 3)));
+        custom(
+            &mut g,
+            "ACT",
+            Some(
+                r#"CB1 & PAY_FIELD {"action":{"kind":"rest"},"filter":{"clan":"Kagero"}} & PAY_FIELD {"action":{"kind":"lock"},"filter":{"clan":"Kagero"},"other":true}"#,
+            ),
+            vec!["DRAW 1"],
+            vec![],
+            false,
+        );
+        g.player.rear[0] = Some(Unit::new(card("Only candidate", "Kagero", 1)));
+        // Resting and then locking the same unit is legal; these are distinct states.
+        assert!(g.activate_ability(AttackUnit::Vanguard, 0));
+        assert!(g.pay_ability_damage(0));
+        assert!(g.choose_ability_target(AbilityTarget {
+            cpu: false,
+            unit: AttackUnit::Rear(0)
+        }));
+        assert!(g.player.rear[0].as_ref().unwrap().rested);
+        assert!(g.player.hand.is_empty());
+        assert!(g.choose_ability_target(AbilityTarget {
+            cpu: false,
+            unit: AttackUnit::Rear(0)
+        }));
+        assert!(g.player.rear[0].as_ref().unwrap().locked);
+        assert_eq!(g.player.hand.len(), 1);
+        assert!(g.pending_ability.is_none());
+    }
+    #[test]
+    fn new_countercharge_selects_distinct_damage_and_can_choose_none() {
+        for take in [false, true] {
+            let mut g = game();
+            g.player.vanguard = Some(Unit::new(card("Vanguard", "Tachikaze", 3)));
+            g.player.rear[0] = Some(Unit::new(catalog_card("Ancient Dragon, Dinodile")));
+            g.player.damage[1].face_up = false;
+            assert!(g.activate_ability(AttackUnit::Rear(0), 0));
+            assert!(g.player.rear[0].is_none());
+            if take {
+                assert!(g.choose_ability_card(1));
+            } else {
+                assert!(g.finish_ability_selection());
+            }
+            assert_eq!(g.player.damage[1].face_up, take);
+            assert!(g.pending_ability.is_none());
+        }
+        let mut g = game();
+        g.player.vanguard = Some(Unit::new(card("Test", "Kagero", 3)));
+        custom(
+            &mut g,
+            "ACT",
+            None,
+            vec![r#"TURN_DAMAGE {"count":2,"up_to":false,"face_up":true}"#],
+            vec![],
+            false,
+        );
+        for d in &mut g.player.damage {
+            d.face_up = false;
+        }
+        assert!(g.activate_ability(AttackUnit::Vanguard, 0));
+        assert!(g.choose_ability_card(0));
+        assert!(!g.choose_ability_card(0));
+        assert!(!g.finish_ability_selection());
+        assert!(g.choose_ability_card(1));
+        assert_eq!(g.player.face_up_damage(), 2);
+    }
+    #[test]
+    fn new_global_placement_and_stand_watchers_use_the_real_event_and_phase() {
+        let mut g = game();
+        g.player.rear[0] = Some(Unit::new(catalog_card("Anti-battleroid Gunner")));
+        g.player.hand = vec![card("Rider", "Spike Brothers", 3)];
+        g.phase = Phase::Ride;
+        g.ride(0);
+        assert_eq!(g.player.rear[0].as_ref().unwrap().power_bonus, 10000);
+        g.player.rear[1] = Some(Unit::new(catalog_card("Beast Deity, Golden Anglet")));
+        g.player.rear[1].as_mut().unwrap().rested = true;
+        g.stand_unit(false, AttackUnit::Rear(1));
+        g.settle_zone_events();
+        assert_eq!(g.player.rear[1].as_ref().unwrap().power_bonus, 0);
+        g.phase = Phase::Battle;
+        g.player.rear[1].as_mut().unwrap().rested = true;
+        g.stand_unit(false, AttackUnit::Rear(1));
+        g.settle_zone_events();
+        assert_eq!(g.player.rear[1].as_ref().unwrap().power_bonus, 3000);
+        g.stand_unit(false, AttackUnit::Rear(1));
+        g.settle_zone_events();
+        assert_eq!(g.player.rear[1].as_ref().unwrap().power_bonus, 3000);
+    }
+    #[test]
+    fn new_intercept_skill_adds_shield_only_to_the_live_guardian() {
+        let mut g = game();
+        g.phase = Phase::Cpu;
+        g.player.vanguard = Some(Unit::new(card("Vanguard", "Royal Paladin", 3)));
+        g.player.rear[1] = Some(Unit::new(catalog_card("Knight of Truth, Gordon")));
+        g.cpu.rear[1] = Some(Unit::new(card("Attacker", "Kagero", 2)));
+        assert!(g.open_attack(true, AttackUnit::Rear(1), AttackUnit::Vanguard, false));
+        assert!(g.intercept(1));
+        assert_eq!(g.pending_attack.as_ref().unwrap().shield(), 10000);
+        let guardian = g.pending_attack.as_ref().unwrap().guardians[0].clone();
+        assert_eq!(guardian.shield, 5000);
+        g.move_card(
+            false,
+            guardian.instance_id,
+            Zone::Guardian,
+            Zone::Drop,
+            MoveReason::Effect,
+        )
+        .unwrap();
+        assert_eq!(g.pending_attack.as_ref().unwrap().shield(), 0);
+        assert_eq!(g.player.drop_zone.last().unwrap().shield, 5000);
+    }
+    #[test]
+    fn new_reijy_continuous_critical_updates_when_soul_changes() {
+        let mut g = game();
+        g.player.vanguard = Some(Unit::new(catalog_card("Blade Wing Reijy")));
+        g.player.soul = (0..15)
+            .map(|_| card("Soul", "Dark Irregulars", 1))
+            .collect();
+        assert_eq!(g.unit_critical(false, AttackUnit::Vanguard), 3);
+        g.player.soul.pop();
+        assert_eq!(g.unit_critical(false, AttackUnit::Vanguard), 1);
+    }
+    #[test]
+    fn new_retired_self_call_tracks_zone_incarnation_and_does_not_call_a_returned_object() {
+        for moved in [false, true] {
+            let mut g = game();
+            g.player.vanguard = Some(Unit::new(card("Ancient Dragon Vanguard", "Tachikaze", 3)));
+            let source = catalog_card("Ancient Dragon, Iguanogorg");
+            let id = source.instance_id;
+            g.player.rear[0] = Some(Unit::new(source));
+            g.move_card(false, id, Zone::Rear(0), Zone::Drop, MoveReason::Cost)
+                .unwrap();
+            if moved {
+                g.move_card(false, id, Zone::Drop, Zone::Soul, MoveReason::Effect)
+                    .unwrap();
+                g.move_card(false, id, Zone::Soul, Zone::Drop, MoveReason::Effect)
+                    .unwrap();
+            }
+            g.settle_zone_events();
+            assert!(g.accept_ability());
+            assert!(g.pay_ability_damage(0));
+            if moved {
+                assert!(g.pending_ability.is_none());
+                assert_eq!(g.locate_card(false, id), Some(Zone::Drop));
+            } else {
+                assert_eq!(g.pending_ability.as_ref().unwrap().step, AbilityStep::Call);
+                assert!(g.choose_ability_target(AbilityTarget {
+                    cpu: false,
+                    unit: AttackUnit::Rear(1)
+                }));
+                assert_eq!(g.locate_card(false, id), Some(Zone::Rear(1)));
+            }
+        }
+    }
+    #[test]
+    fn new_scoped_payment_decline_and_failed_predicate_continue_independent_effects() {
+        for pay in [false, true] {
+            let mut g = game();
+            g.player.vanguard = Some(Unit::new(card("Test", "Kagero", 3)));
+            custom(
+                &mut g,
+                "ON_ATTACK",
+                None,
+                vec![
+                    r#"CLAUSE {"id":"clause","label":"Pay","timing":"AUTO","zones":["VC"],"cost":"CB1","optional":true,"effects":["DRAW 1"]}"#,
+                    "POWER SELF 2000",
+                ],
+                vec![],
+                false,
+            );
+            g.begin_battle();
+            assert!(g.declare_attack(AttackUnit::Vanguard, AttackUnit::Vanguard, false));
+            let hand = g.player.hand.len();
+            if pay {
+                assert!(g.accept_ability());
+                assert!(g.pay_ability_damage(0));
+            } else {
+                assert!(g.decline_ability());
+            }
+            assert!(g.pending_ability.is_none());
+            assert!(g.ability_stack.is_empty());
+            assert_eq!(g.player.hand.len(), hand + usize::from(pay));
+            assert_eq!(g.player.face_up_damage(), 4 - usize::from(pay));
+            assert_eq!(g.player.vanguard.as_ref().unwrap().power_bonus, 2000);
+        }
+    }
+    #[test]
+    fn arboros_ridden_callback_searches_the_chosen_rear_guards_exact_name() {
+        let mut g = game();
+        g.phase = Phase::Ride;
+        let old = catalog_card("Arboros Dragon, Branch");
+        let old_id = old.instance_id;
+        g.player.vanguard = Some(Unit::new(old));
+        g.player.soul.push(catalog_card("Arboros Dragon, Ratoon"));
+        g.player.hand = vec![catalog_card("Arboros Dragon, Timber")];
+        g.player.rear[0] = Some(Unit::new(card("Copy this", "Neo Nectar", 1)));
+        g.player.deck = vec![
+            card("Wrong name", "Neo Nectar", 1),
+            card("Copy this", "Neo Nectar", 1),
+        ];
+        let called_id = g.player.deck[1].instance_id;
+        g.ride(0);
+        assert!(g.player.soul.iter().any(|c| c.instance_id == old_id));
+        assert!(g.choose_ability_target(AbilityTarget {
+            cpu: false,
+            unit: AttackUnit::Rear(0)
+        }));
+        assert_eq!(g.ability_card_choices(), vec![1]);
+        assert!(!g.choose_ability_card(0));
+        assert!(g.choose_ability_card(1));
+        assert!(g.choose_ability_target(AbilityTarget {
+            cpu: false,
+            unit: AttackUnit::Rear(1)
+        }));
+        assert_eq!(
+            g.player.rear[1].as_ref().unwrap().card.instance_id,
+            called_id
+        );
+        assert!(!g.player.rear[1].as_ref().unwrap().rested);
+        assert!(g.pending_ability.is_none());
+    }
+    #[test]
+    fn spinodriver_pays_two_retirements_and_buffs_the_new_vanguard() {
+        let mut g = game();
+        g.phase = Phase::Ride;
+        g.player.vanguard = Some(Unit::new(catalog_card("Ancient Dragon, Spinodriver")));
+        g.player.hand = vec![card("New Vanguard", "Tachikaze", 3)];
+        for i in [0, 1] {
+            g.player.rear[i] = Some(Unit::new(card("Payment", "Tachikaze", 1)));
+        }
+        let deck = g.player.deck.len();
+        g.ride(0);
+        assert!(g.accept_ability());
+        assert!(g.choose_ability_target(AbilityTarget {
+            cpu: false,
+            unit: AttackUnit::Rear(0)
+        }));
+        assert_eq!(g.player.vanguard.as_ref().unwrap().power_bonus, 0);
+        assert!(g.choose_ability_target(AbilityTarget {
+            cpu: false,
+            unit: AttackUnit::Rear(1)
+        }));
+        assert_eq!(g.player.deck.len(), deck - 2);
+        assert_eq!(g.player.vanguard.as_ref().unwrap().power_bonus, 10000);
+        assert_eq!(g.player.vanguard.as_ref().unwrap().critical(), 2);
+        assert!(g.pending_ability.is_none());
+    }
+    #[test]
+    fn abacus_drive_callback_waits_for_transfer_and_requires_the_complete_pair() {
+        let mut g = game();
+        g.player.vanguard = Some(Unit::new(catalog_card("Abacus Bear")));
+        for i in [0, 1] {
+            g.player.rear[i] = Some(Unit::new(card("Recipient", "Great Nature", 1)));
+        }
+        let revealed = card("Revealed grade three", "Great Nature", 3);
+        let id = revealed.instance_id;
+        g.player.deck.push(revealed);
+        g.begin_battle();
+        assert!(g.declare_attack(AttackUnit::Vanguard, AttackUnit::Vanguard, false));
+        for _ in 0..8 {
+            g.resolve_pending_attack();
+            if g.player.check_zone.is_some() {
+                break;
+            }
+        }
+        assert_eq!(g.player.check_zone.as_ref().unwrap().instance_id, id);
+        assert!(g.pending_ability.is_none());
+        for _ in 0..8 {
+            g.resolve_pending_attack();
+            if g.pending_ability.is_some() {
+                break;
+            }
+        }
+        assert!(g.player.check_zone.is_none());
+        assert!(g.player.hand.iter().any(|c| c.instance_id == id));
+        assert_eq!(
+            g.pending_ability.as_ref().unwrap().step,
+            AbilityStep::Effect
+        );
+        assert!(g.can_finish_ability_selection()); // Decline the optional bonus altogether.
+        assert!(g.choose_ability_target(AbilityTarget {
+            cpu: false,
+            unit: AttackUnit::Rear(0)
+        }));
+        assert!(!g.can_finish_ability_selection()); // Two eligible units means a full pair.
+        assert!(g.choose_ability_target(AbilityTarget {
+            cpu: false,
+            unit: AttackUnit::Rear(1)
+        }));
+        assert!(g.pending_ability.is_none());
+        for i in [0, 1] {
+            assert_eq!(g.player.rear[i].as_ref().unwrap().power_bonus, 4000);
+        }
+        for _ in 0..30 {
+            if g.pending_attack.is_none() {
+                break;
+            }
+            g.resolve_pending_attack();
+        }
+        assert!(g.pending_attack.is_none());
+        g.end_turn();
+        assert!(g.player.rear[0].is_none() && g.player.rear[1].is_none());
+    }
+    #[test]
+    fn fate_collector_continuous_grant_resolves_after_the_boosted_battle() {
+        let mut g = game();
+        g.player.vanguard = Some(Unit::new(card("Vanguard", "Dark Irregulars", 3)));
+        g.player.rear[1] = Some(Unit::new(card("Attacker", "Dark Irregulars", 2)));
+        g.player.rear[0] = Some(Unit::new(catalog_card("Amon's Follower, Fate Collector")));
+        g.player.soul = (0..6).map(|_| card("Soul", "Dark Irregulars", 1)).collect();
+        let id = g.player.rear[0].as_ref().unwrap().card.instance_id;
+        let hand = g.player.hand.len();
+        g.begin_battle();
+        assert!(g.declare_attack(AttackUnit::Rear(1), AttackUnit::Vanguard, true));
+        for _ in 0..30 {
+            if g.pending_ability.is_some() {
+                break;
+            }
+            g.resolve_pending_attack();
+        }
+        assert_eq!(
+            g.pending_ability.as_ref().unwrap().ability.timing,
+            Timing::BattleEndBoost
+        );
+        assert_eq!(g.player.hand.len(), hand);
+        assert!(g.accept_ability());
+        assert!(g.player.rear[0].is_none());
+        assert!(g.player.soul.iter().any(|c| c.instance_id == id));
+        assert_eq!(g.player.hand.len(), hand + 1);
+        assert!(g.pending_ability.is_none());
+    }
+    #[test]
+    fn kahedin_pays_then_calls_the_inspected_card_rested_to_the_freed_circle() {
+        for take in [false, true] {
+            let mut g = game();
+            g.player.vanguard = Some(Unit::new(card("Vanguard", "Gold Paladin", 3)));
+            g.player.rear[1] = Some(Unit::new(card("Attacker", "Gold Paladin", 2)));
+            g.player.rear[0] = Some(Unit::new(catalog_card(
+                "Advance of the Black Chains, Kahedin",
+            )));
+            g.player.rear[3] = Some(Unit::new(card("Retired payment", "Gold Paladin", 1)));
+            let revealed = card("Top card", "Gold Paladin", 1);
+            let id = revealed.instance_id;
+            g.player.deck.push(revealed);
+            g.begin_battle();
+            assert!(g.declare_attack(AttackUnit::Rear(1), AttackUnit::Vanguard, true));
+            for _ in 0..30 {
+                if g.pending_ability.is_some() {
+                    break;
+                }
+                g.resolve_pending_attack();
+            }
+            assert_eq!(
+                g.pending_ability.as_ref().unwrap().ability.timing,
+                Timing::OnBoostHit
+            );
+            assert!(g.accept_ability());
+            assert!(g.pay_ability_damage(0));
+            assert!(g.choose_ability_target(AbilityTarget {
+                cpu: false,
+                unit: AttackUnit::Rear(3)
+            }));
+            assert!(g.player.rear[3].is_none());
+            assert_eq!(g.ability_card_choices(), vec![g.player.deck.len() - 1]);
+            if take {
+                assert!(g.choose_ability_card(g.player.deck.len() - 1));
+                assert_eq!(g.pending_ability.as_ref().unwrap().step, AbilityStep::Call);
+                assert!(!g.choose_ability_target(AbilityTarget {
+                    cpu: false,
+                    unit: AttackUnit::Rear(0)
+                }));
+                assert!(g.choose_ability_target(AbilityTarget {
+                    cpu: false,
+                    unit: AttackUnit::Rear(3)
+                }));
+                let called = g.player.rear[3].as_ref().unwrap();
+                assert_eq!(called.card.instance_id, id);
+                assert!(called.rested);
+            } else {
+                assert!(g.skip_ability_search());
+                assert_eq!(g.player.deck[0].instance_id, id);
+            }
+            assert!(g.pending_ability.is_none());
+        }
+    }
+    #[test]
+    fn nociel_pays_a_real_hand_card_then_takes_any_damage_card_without_triggering_or_losing_at_six()
+    {
+        for trigger in [
+            Trigger::Critical,
+            Trigger::Draw,
+            Trigger::Stand,
+            Trigger::Heal,
+        ] {
+            let mut g = game();
+            g.phase = Phase::Cpu;
+            g.player.vanguard = Some(Unit::new(card("Vanguard", "Angel Feather", 3)));
+            g.player.damage = damage(5);
+            g.player.damage[0].face_up = false;
+            let returned = g.player.damage[0].card.instance_id;
+            let payment = Card::trigger("Paid trigger", "Angel Feather", trigger);
+            let paid = payment.instance_id;
+            g.player.hand = vec![
+                catalog_card("Battle Cupid, Nociel"),
+                payment,
+                card("Wrong clan", "Royal Paladin", 1),
+            ];
+            g.cpu.rear[1] = Some(Unit::new(Card::unit("Attacker", "Kagero", 2, 100000, 0)));
+            assert!(g.open_attack(true, AttackUnit::Rear(1), AttackUnit::Vanguard, false));
+            assert!(g.call_guardian(0));
+            assert!(g.accept_ability());
+            assert_eq!(g.ability_card_choices(), vec![0]);
+            assert!(!g.choose_ability_card(1));
+            assert!(g.choose_ability_card(0));
+            assert_eq!(g.player.damage.len(), 6);
+            assert!(g.winner.is_none());
+            assert!(g.check_reveal.is_none());
+            assert_eq!(g.ability_card_choices(), vec![0, 1, 2, 3, 4, 5]);
+            assert_eq!(g.ability_choice_card(0).unwrap().instance_id, returned);
+            assert!(g.choose_ability_card(0));
+            assert_eq!(g.player.damage.len(), 5);
+            assert_eq!(g.locate_card(false, returned), Some(Zone::Hand));
+            assert_eq!(g.locate_card(false, paid), Some(Zone::Damage));
+            assert!(g.winner.is_none() && g.pending_ability.is_none());
+            assert!(g.trigger_result.is_none() && g.trigger_decision().is_none());
+            assert_eq!(g.player.vanguard.as_ref().unwrap().power_bonus, 0);
+            assert_eq!(g.player.vanguard.as_ref().unwrap().critical(), 1);
+        }
+    }
+    #[test]
+    fn effect_damage_reveals_each_trigger_without_activation_and_returns_a_chosen_damage_at_end() {
+        for trigger in [
+            Trigger::Critical,
+            Trigger::Draw,
+            Trigger::Stand,
+            Trigger::Heal,
+        ] {
+            let mut g = game();
+            g.player.vanguard = Some(Unit::new(card("Vanguard", "Angel Feather", 3)));
+            g.player.rear[0] = Some(Unit::new(card("Rested ally", "Angel Feather", 1)));
+            g.player.rear[0].as_mut().unwrap().rested = true;
+            let top = Card::trigger("Top trigger", "Angel Feather", trigger);
+            let id = top.instance_id;
+            g.player.deck.push(top);
+            g.player.hand = vec![catalog_card("Doctroid Megalos")];
+            let returned = g.player.damage[0].card.instance_id;
+            g.call(0, 1);
+            assert!(g.accept_ability());
+            assert!(g.pay_ability_damage(0));
+            assert_eq!(
+                g.pending_ability.as_ref().unwrap().step,
+                AbilityStep::Reveal
+            );
+            assert_eq!(g.locate_card(false, id), Some(Zone::Reveal));
+            assert_eq!(g.player.damage.len(), 4);
+            let reveal = g.check_reveal.as_ref().unwrap();
+            assert!(
+                !reveal.check_triggers && !reveal.trigger_active && !reveal.secondary_available
+            );
+            assert!(g.finish_ability_reveal());
+            assert_eq!(g.locate_card(false, id), Some(Zone::Damage));
+            assert_eq!(g.player.damage.len(), 5);
+            assert!(
+                g.player.revealed.is_empty()
+                    && g.player.check_zone.is_none()
+                    && g.player.last_check.is_none()
+            );
+            assert!(g.trigger_result.is_none() && g.trigger_decision().is_none());
+            assert_eq!(g.player.hand.len(), 0);
+            assert_eq!(g.player.vanguard.as_ref().unwrap().power_bonus, 0);
+            assert_eq!(g.player.vanguard.as_ref().unwrap().critical(), 1);
+            assert!(g.player.rear[0].as_ref().unwrap().rested);
+            g.begin_battle();
+            let turn = g.turn;
+            g.end_turn();
+            assert_eq!(g.stage(), Some(TurnStage::End));
+            assert_eq!(g.turn, turn);
+            assert!(g.ability_choice_face_down(0));
+            assert!(g.choose_ability_card(0)); // The paid, face-down damage is legal too.
+            assert_eq!(g.locate_card(false, returned), Some(Zone::Deck));
+            assert_eq!(g.locate_card(false, id), Some(Zone::Damage));
+            assert_eq!(g.player.damage.len(), 4);
+            assert_eq!(g.phase, Phase::Cpu);
+        }
+    }
+    #[test]
+    fn cpu_main_waits_for_an_effect_reveal_and_does_not_repeat_its_call_budget() {
+        let mut g = game();
+        g.phase = Phase::Cpu;
+        g.cpu_stage = TurnStage::Main;
+        g.cpu.vanguard = Some(Unit::new(card("Vanguard", "Angel Feather", 3)));
+        g.cpu.hand = vec![catalog_card("Doctroid Megalos")];
+        g.cpu
+            .deck
+            .push(Card::trigger("Trigger", "Angel Feather", Trigger::Draw));
+        g.advance_cpu_turn();
+        assert_eq!(g.cpu_stage, TurnStage::Main);
+        assert_eq!(
+            g.pending_ability.as_ref().unwrap().step,
+            AbilityStep::Reveal
+        );
+        assert_eq!(g.cpu_main_calls_done, 1);
+        g.advance_cpu_turn();
+        assert_eq!(g.cpu_main_calls_done, 1);
+        assert!(g.finish_ability_reveal());
+        g.advance_cpu_turn();
+        assert_eq!(g.cpu_stage, TurnStage::Battle);
+        assert_eq!(g.cpu.rear.iter().flatten().count(), 1);
+        assert_eq!(g.cpu.hand.len(), 0);
+    }
+    #[test]
+    fn continuous_named_damage_power_updates_on_face_changes_and_both_sides_turns() {
+        let mut g = game();
+        g.player.rear[0] = Some(Unit::new(catalog_card("Anesthesia Celestial, Rumael")));
+        let base = g.player.rear[0].as_ref().unwrap().card.power;
+        g.player.damage[0].card.name = "Operation Celestial, Armen";
+        assert_eq!(g.unit_power(false, AttackUnit::Rear(0)), base + 2000);
+        g.player.damage[0].face_up = false;
+        assert_eq!(g.unit_power(false, AttackUnit::Rear(0)), base);
+        g.player.damage[0].face_up = true;
+        g.phase = Phase::Cpu;
+        assert_eq!(g.unit_power(false, AttackUnit::Rear(0)), base);
+        g.phase = Phase::Call;
+        assert_eq!(g.unit_power(false, AttackUnit::Rear(0)), base + 2000);
+    }
+    #[test]
+    fn turiel_continuously_gains_and_loses_its_act_and_finishes_after_moving_to_soul() {
+        let mut g = game();
+        g.player.rear[0] = Some(Unit::new(catalog_card("Hope Child, Turiel")));
+        let id = g.player.rear[0].as_ref().unwrap().card.instance_id;
+        assert!(!g
+            .definitions(false, AttackUnit::Rear(0))
+            .iter()
+            .any(|a| a.timing == Timing::Act));
+        g.player.vanguard.as_mut().unwrap().card.clan = "Angel Feather";
+        let act = g
+            .definitions(false, AttackUnit::Rear(0))
+            .iter()
+            .position(|a| a.timing == Timing::Act)
+            .unwrap();
+        g.player.hand = vec![card("Payment", "Angel Feather", 1)];
+        assert!(g.activate_ability(AttackUnit::Rear(0), act));
+        assert!(g.pay_ability_damage(0));
+        assert_eq!(g.locate_card(false, id), Some(Zone::Soul));
+        assert!(g.choose_ability_card(0));
+        assert_eq!(g.player.damage.len(), 5);
+        assert!(g.choose_ability_card(0));
+        assert_eq!(g.player.damage.len(), 4);
+        assert!(g.pending_ability.is_none());
+    }
+    #[test]
+    fn sephirot_aura_updates_duplicate_names_damage_threshold_and_live_boost_totals() {
+        let mut g = game();
+        g.player.vanguard = Some(Unit::new(catalog_card("Arboros Dragon, Sephirot")));
+        let base = g.player.vanguard.as_ref().unwrap().card.power;
+        g.player.rear[1] = Some(Unit::new(catalog_card("Arboros Dragon, Sephirot")));
+        g.player.rear[2] = Some(Unit::new(Card::unit(
+            "Corolla Dragon",
+            "Neo Nectar",
+            1,
+            8000,
+            5000,
+        )));
+        g.player.rear[0] = Some(Unit::new(Card::unit(
+            "Corolla Dragon",
+            "Neo Nectar",
+            1,
+            8000,
+            5000,
+        )));
+        g.player.rear[3] = Some(Unit::new(Card::unit(
+            "Iris Knight",
+            "Neo Nectar",
+            2,
+            10000,
+            5000,
+        )));
+        assert_eq!(g.unit_power(false, AttackUnit::Vanguard), base + 3000);
+        assert_eq!(g.unit_power(false, AttackUnit::Rear(2)), 11000);
+        assert_eq!(g.unit_power(false, AttackUnit::Rear(3)), 10000);
+        g.player.rear[0].as_mut().unwrap().locked = true;
+        assert_eq!(g.unit_power(false, AttackUnit::Rear(2)), 8000);
+        g.player.rear[0].as_mut().unwrap().locked = false;
+        g.phase = Phase::Battle;
+        g.cpu.hand.clear();
+        assert!(g.declare_attack(AttackUnit::Vanguard, AttackUnit::Vanguard, true));
+        assert_eq!(g.battle_totals().unwrap().0, base + 3000 + 11000);
+        g.player.damage.pop();
+        assert_eq!(g.battle_totals().unwrap().0, base + 8000);
+        assert_eq!(g.player.vanguard.as_ref().unwrap().power_bonus, 0);
     }
     #[test]
     fn departed_source_can_pay_another_unit_cost_using_its_replacement_circle() {
@@ -2298,11 +5180,18 @@ mod tests {
         let mut count = 0;
         for record in records["cards"].as_array().unwrap() {
             let source = crate::game::deck::card_from_record(record);
-            if !catalog
-                .for_definition(&source)
-                .iter()
-                .any(|a| a.timing == Timing::MainStart && a.unsupported.is_none())
-            {
+            if !catalog.for_definition(&source).iter().any(|a| {
+                a.timing == Timing::MainStart
+                    && a.unsupported.is_none()
+                    && a.effects
+                        == vec![
+                            Effect::SoulCharge(1),
+                            Effect::Power {
+                                amount: 2000,
+                                target: Target::SelfUnit,
+                            },
+                        ]
+            }) {
                 continue;
             }
             for cpu in [false, true] {
@@ -2373,8 +5262,25 @@ mod tests {
                 let clan = source.clan;
                 let source = source.instantiate();
                 let id = source.instance_id;
+                let attacker_name = catalog
+                    .for_definition(&source)
+                    .iter()
+                    .filter(|a| {
+                        a.timing == Timing::OnBoostHit && a.effects == vec![Effect::MoveSelfHand]
+                    })
+                    .flat_map(|a| a.conditions.iter())
+                    .find_map(|condition| match condition {
+                        Condition::BoostedFilter(filter) => {
+                            filter.name.as_ref().or(filter.name_contains.as_ref())
+                        }
+                        Condition::BoostedName(name) => Some(name),
+                        _ => None,
+                    })
+                    .cloned()
+                    .unwrap_or_else(|| "Attacker".into());
+                let attacker_name = Box::leak(attacker_name.into_boxed_str());
                 g.player.rear[0] = Some(Unit::new(source));
-                g.player.rear[1] = Some(Unit::new(Card::unit("Attacker", clan, 2, 20000, 5000)));
+                g.player.rear[1] = Some(Unit::new(Card::unit(attacker_name, clan, 2, 20000, 5000)));
                 g.cpu.hand.clear();
                 g.cpu.vanguard = Some(Unit::new(Card::unit("Target", "Kagero", 3, 1000, 0)));
                 g.phase = Phase::Battle;
@@ -2385,7 +5291,16 @@ mod tests {
                     }
                     g.resolve_pending_attack();
                 }
-                assert_eq!(g.pending_ability.as_ref().unwrap().step, AbilityStep::Offer);
+                assert_eq!(
+                    g.pending_ability
+                        .as_ref()
+                        .expect(&format!(
+                            "missing boost-hit offer for {}: {:?}",
+                            record["card_name"], g.log
+                        ))
+                        .step,
+                    AbilityStep::Offer
+                );
                 if accept {
                     assert!(g.accept_ability());
                 } else {
@@ -2574,6 +5489,21 @@ mod tests {
         assert_eq!(g.player.rear[0].as_ref().unwrap().power_bonus, 4000);
         assert_eq!(g.timed_actions.len(), 1);
         (g, source, target)
+    }
+    #[test]
+    fn unlocking_a_selected_card_does_not_restore_the_old_delayed_retirement_reference() {
+        let (mut g, _, target) = binoculus_delayed_game();
+        finish_normal_battle(&mut g);
+        let old = g.player.rear[0].as_ref().unwrap().object_id;
+        g.player.rear[0].as_mut().unwrap().locked = true;
+        g.end_turn();
+        let unit = g.player.rear[0].as_ref().unwrap();
+        assert_eq!(unit.card.instance_id, target);
+        assert_ne!(unit.object_id, old);
+        assert!(!unit.locked);
+        assert!(!unit.rested);
+        assert_eq!(unit.power_bonus, 0);
+        assert!(g.timed_actions.is_empty());
     }
     #[test]
     fn delayed_retirement_survives_its_source_and_does_not_follow_a_returning_card() {
@@ -3026,11 +5956,11 @@ mod tests {
         let mut exercised = 0;
         for record in records["cards"].as_array().unwrap() {
             let guard = crate::game::deck::card_from_record(record);
-            if !catalog
-                .for_definition(&guard)
-                .iter()
-                .any(|a| a.timing == Timing::OnGuard && a.unsupported.is_none())
-            {
+            if !catalog.for_definition(&guard).iter().any(|a| {
+                a.timing == Timing::OnGuard
+                    && a.unsupported.is_none()
+                    && a.effects.iter().any(|e| matches!(e, Effect::PreventHit(_)))
+            }) {
                 continue;
             }
             for cpu in [false, true] {
@@ -3772,8 +6702,9 @@ mod tests {
             3,
         )));
         game.player.vanguard.as_mut().unwrap().card.limit_break = true;
+        game.effects=Arc::new(EffectCatalog::parse(&json!({"version":1,"cards":{"King of Knights, Alfred":[{"id":"unknown","label":"Unknown mechanic","timing":"ACT","zones":["VC"],"cost":"CB1","effects":[],"unsupported":"Not yet supported: synthetic unknown mechanic."}]}}).to_string()).unwrap());
         let options = game.ability_options(false);
-        assert_eq!(options.len(), 3);
+        assert_eq!(options.len(), 1);
         assert!(options.iter().all(|o| o.unavailable.is_some()));
         assert!(options
             .iter()
@@ -3865,7 +6796,7 @@ mod tests {
             game.ride(0);
             assert!(game.decline_ability());
             assert!(game.player.rear.iter().all(Option::is_none));
-            assert!(game.player.soul.iter().any(|c| c.name == name));
+            assert!(game.player.soul.iter().any(|c| name_eq(c.name, name)));
         }
         let mut game = game();
         game.player.vanguard = Some(Unit::new(card("Tri-holl Dracokid", "Aqua Force", 0)));

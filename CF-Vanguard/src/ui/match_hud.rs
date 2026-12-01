@@ -21,7 +21,6 @@ pub(super) struct MatchLayout {
     pub(super) hand: Rect,
     pub(super) actions: Rect,
     pub(super) log: Rect,
-    pub(super) power: Rect,
     utilities: Rect,
     player_status: Rect,
     opponent_status: Rect,
@@ -66,7 +65,6 @@ impl MatchLayout {
             258.0,
         );
         Self {
-            power: Rect::new(actions.x, 112.0, actions.w, 115.0),
             header,
             phases,
             decision,
@@ -318,38 +316,199 @@ pub(super) fn draw_decision_banner(prompt: &MatchPrompt, rect: Rect) {
 
 #[derive(Default)]
 pub(super) struct PowerDisplay {
+    font: Option<Font>,
+    battle: Option<(u32, u32, bool)>,
     attack: f32,
     defense: f32,
+    shield: i32,
+    guard_changed: f64,
+    outcome: Option<(bool, bool)>,
+    outcome_started: f64,
 }
 
 impl PowerDisplay {
-    /// Animates the current attack and defense totals after boosts, guards, and triggers.
-    pub(super) fn draw(&mut self, totals: Option<(i32, i32, i32)>, r: Rect) {
-        let (attack, defense, shield) = totals.unwrap_or((0, 0, 0));
-        let blend = (get_frame_time() * 12.0).clamp(0.0, 1.0);
+    /// Draws live totals in the upper-right HUD and impact feedback on the field.
+    pub(super) fn draw(
+        &mut self,
+        game: &MatchGame,
+        field: &super::board::BattlefieldLayout,
+        circle: &Texture2D,
+        panel: Rect,
+    ) -> bool {
+        let Some(battle) = game.pending_attack.as_ref() else {
+            self.battle = None;
+            return false;
+        };
+        let Some((attack, defense, shield)) = game.battle_totals() else {
+            return false;
+        };
+        let now = get_time();
+        let key = (game.turn, battle.number, battle.cpu_attacking);
+        if self.battle != Some(key) {
+            self.battle = Some(key);
+            self.attack = attack as f32;
+            self.defense = defense as f32;
+            self.shield = 0;
+            self.outcome = None;
+        }
+        if self.shield != shield {
+            self.shield = shield;
+            self.guard_changed = now;
+        }
+        let blend = 1.0 - (-get_frame_time() * 13.0).exp();
         self.attack += (attack as f32 - self.attack) * blend;
         self.defense += ((defense + shield) as f32 - self.defense) * blend;
-        if totals.is_none() && self.attack < 30.0 && self.defense < 30.0 {
-            return;
-        }
-        beveled_panel(r, Color::from_rgba(5, 12, 17, 210), LINE);
-        let ceiling = self.attack.max(self.defense).max(30000.0) * 1.08;
-        for (i, label, value, animated, color) in [
-            (0, "ATTACK", attack, self.attack, GOLD),
-            (1, "DEFENSE", defense + shield, self.defense, CYAN),
+        let source = field.unit_rect(battle.attacker, battle.cpu_attacking);
+        let target = field.unit_rect(battle.target, !battle.cpu_attacking);
+        let scale = (target.w / 96.0).max(0.35);
+        let font = self.font.get_or_insert_with(|| {
+            load_ttf_font_from_bytes(include_bytes!(
+                "../../assets/fonts/BarlowCondensed-Bold.ttf"
+            ))
+            .expect("bundled combat font must decode")
+        });
+        let row_height = (panel.h * 0.5).min(112.0);
+        let hud_scale = (row_height / 108.0).min(panel.w / 194.0);
+        for (index, label, value, color) in [
+            (0, "ATTACK", self.attack, GOLD),
+            (1, "DEFENSE", self.defense, CYAN),
         ] {
-            let y = r.y + 20.0 + i as f32 * 47.0;
-            draw_text(label, r.x + 10.0, y, 12.0, MUTED);
-            draw_text(&value.to_string(), r.x + 10.0, y + 24.0, 27.0, color);
-            draw_rectangle(r.x + 10.0, y + 28.0, r.w - 20.0, 4.0, SURFACE);
-            draw_rectangle(
-                r.x + 10.0,
-                y + 28.0,
-                (r.w - 20.0) * (animated / ceiling).clamp(0.0, 1.0),
-                4.0,
+            let size = row_height - 6.0 * hud_scale;
+            let center = vec2(
+                panel.center().x,
+                panel.y + row_height * (index as f32 + 0.5),
+            );
+            draw_texture_ex(
+                circle,
+                center.x - size * 0.5,
+                center.y - size * 0.5,
+                color.with_alpha(0.34),
+                DrawTextureParams {
+                    dest_size: Some(vec2(size, size)),
+                    rotation: now as f32 * 0.14,
+                    ..Default::default()
+                },
+            );
+            draw_combat_text(
+                label,
+                font,
+                center.x,
+                center.y - 19.0 * hud_scale,
+                15.0 * hud_scale,
                 color,
             );
+            draw_combat_text(
+                &value.round().to_string(),
+                font,
+                center.x,
+                center.y + 15.0 * hud_scale,
+                36.0 * hud_scale,
+                WHITE,
+            );
+            if index == 1 && shield > 0 {
+                draw_combat_text(
+                    &format!("{defense} + {shield} SHIELD"),
+                    font,
+                    center.x,
+                    center.y + 33.0 * hud_scale,
+                    11.0 * hud_scale,
+                    CREAM,
+                );
+            }
         }
+        let guard_pulse = (1.0 - ((now - self.guard_changed) / 0.45) as f32).clamp(0.0, 1.0);
+        if shield > 0 && guard_pulse > 0.0 {
+            let center = target.center();
+            let radius = (70.0 + 16.0 * (1.0 - guard_pulse)) * scale;
+            draw_circle_lines(
+                center.x,
+                center.y,
+                radius,
+                4.0 * scale,
+                CYAN.with_alpha(guard_pulse),
+            );
+        }
+        let changed = battle.outcome().is_some() && self.outcome != battle.outcome();
+        if changed {
+            self.outcome = battle.outcome();
+            self.outcome_started = now;
+        }
+        if let Some((hit, cancelled)) = self.outcome {
+            let progress = ((now - self.outcome_started) / 0.85).clamp(0.0, 1.0) as f32;
+            let alpha = (1.0 - progress).sqrt();
+            let color = if hit { GOLD } else { CYAN };
+            let impact = target.center();
+            if hit {
+                let point = source.center().lerp(impact, (progress / 0.3).min(1.0));
+                draw_line(
+                    source.center().x,
+                    source.center().y,
+                    point.x,
+                    point.y,
+                    5.0 * scale,
+                    color.with_alpha(alpha),
+                );
+                draw_circle(
+                    point.x,
+                    point.y,
+                    (9.0 + 15.0 * progress) * scale,
+                    color.with_alpha(alpha * 0.7),
+                );
+            } else {
+                let size = (150.0 + 25.0 * progress) * scale;
+                draw_texture_ex(
+                    circle,
+                    impact.x - size * 0.5,
+                    impact.y - size * 0.5,
+                    color.with_alpha(alpha),
+                    DrawTextureParams {
+                        dest_size: Some(vec2(size, size)),
+                        ..Default::default()
+                    },
+                );
+            }
+            let label = if cancelled {
+                "ATTACK ENDED"
+            } else if hit {
+                "HIT!"
+            } else {
+                "BLOCKED"
+            };
+            draw_centered(
+                label,
+                impact.x - 140.0 * scale,
+                impact.y - 75.0 * scale - progress * 12.0 * scale,
+                280.0 * scale,
+                29.0 * scale,
+                color.with_alpha(alpha),
+            );
+        }
+        changed
+    }
+}
+
+fn draw_combat_text(
+    text: &str,
+    font: &Font,
+    center_x: f32,
+    baseline: f32,
+    size: f32,
+    color: Color,
+) {
+    let font_size = size.max(9.0) as u16;
+    let width = measure_text(text, Some(font), font_size, 1.0).width;
+    for (offset, ink) in [(vec2(1.0, 2.0), BLACK), (Vec2::ZERO, color)] {
+        draw_text_ex(
+            text,
+            center_x - width * 0.5 + offset.x,
+            baseline + offset.y,
+            TextParams {
+                font: Some(font),
+                font_size,
+                color: ink,
+                ..Default::default()
+            },
+        );
     }
 }
 

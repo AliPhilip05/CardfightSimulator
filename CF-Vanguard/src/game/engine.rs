@@ -130,6 +130,8 @@ pub struct CheckReveal {
     pub cpu: bool,
     pub card: Card,
     pub trigger_active: bool,
+    pub check_triggers: bool,
+    pub triggers_nullified: bool,
     pub secondary_available: bool,
 }
 
@@ -141,19 +143,25 @@ impl CheckReveal {
         card: &Card,
         owner: &Player,
         opponent_damage: usize,
+        check_triggers: bool,
     ) -> Self {
         Self {
             sequence,
             kind,
             cpu,
             card: card.clone(),
-            trigger_active: card.is_trigger() && matches_clan(owner, card),
-            secondary_available: match card.trigger {
-                Trigger::Heal => !owner.damage.is_empty() && owner.damage.len() >= opponent_damage,
-                Trigger::Stand => owner.rear.iter().flatten().any(|u| u.rested && !u.locked),
-                Trigger::Draw => !owner.deck.is_empty(),
-                _ => true,
-            },
+            check_triggers,
+            triggers_nullified: false,
+            trigger_active: check_triggers && card.is_trigger() && matches_clan(owner, card),
+            secondary_available: check_triggers
+                && match card.trigger {
+                    Trigger::Heal => {
+                        !owner.damage.is_empty() && owner.damage.len() >= opponent_damage
+                    }
+                    Trigger::Stand => owner.rear.iter().flatten().any(|u| u.rested && !u.locked),
+                    Trigger::Draw => !owner.deck.is_empty(),
+                    _ => true,
+                },
         }
     }
 }
@@ -208,6 +216,7 @@ pub struct TriggerResult {
 }
 
 pub struct PendingAttack {
+    pub number: u32,
     pub attacker_object: u64,
     pub target_object: u64,
     pub booster_object: Option<u64>,
@@ -215,6 +224,7 @@ pub struct PendingAttack {
     pub target_card: Card,
     pub booster_card: Option<Card>,
     hit_events_queued: bool,
+    end_events_queued: bool,
     cancelled: bool,
     prevent_hit: bool,
     guard_prepared: bool,
@@ -225,6 +235,16 @@ pub struct PendingAttack {
     pub attack_power: i32,
     pub target_power: i32,
     pub guardians: Vec<Card>,
+    guardian_shields: std::collections::HashMap<u64, i32>,
+    guard_hand_filters: Vec<super::effects::TargetFilter>,
+    block_intercepts: bool,
+    end_moves: Vec<(
+        bool,
+        Card,
+        abilities::EventCard,
+        super::effects::CardZone,
+        bool,
+    )>,
     pub step: BattleStep,
     pub checked_card: Option<Card>,
     pub decision: Option<TriggerPart>,
@@ -245,6 +265,10 @@ struct GuardObservation {
 }
 
 impl PendingAttack {
+    pub fn outcome(&self) -> Option<(bool, bool)> {
+        self.damage_started.then_some((self.hit, self.cancelled))
+    }
+
     fn checking_cpu(&self) -> bool {
         if self.step == BattleStep::Drive {
             self.cpu_attacking
@@ -254,7 +278,17 @@ impl PendingAttack {
     }
 
     pub fn shield(&self) -> i32 {
-        self.guardians.iter().map(|card| card.shield).sum()
+        self.guardians
+            .iter()
+            .map(|card| {
+                card.shield
+                    + self
+                        .guardian_shields
+                        .get(&card.instance_id)
+                        .copied()
+                        .unwrap_or(0)
+            })
+            .sum()
     }
 
     fn trigger_result(&self, part: TriggerPart, outcome: TriggerOutcome) -> TriggerResult {
@@ -277,11 +311,19 @@ impl PendingAttack {
     }
 }
 
+#[derive(Clone)]
+pub struct AbilityActivation {
+    pub card: Card,
+    pub label: String,
+    pub cpu: bool,
+}
+
 pub struct MatchGame {
     pub player: Player,
     pub cpu: Player,
     pub phase: Phase,
     pub turn: u32,
+    battle_count: u32,
     pub setup_stage: SetupStage,
     pub rps_result: Option<(RpsChoice, RpsChoice)>,
     pub player_won_rps: Option<bool>,
@@ -293,11 +335,17 @@ pub struct MatchGame {
     pub player_calls: u8,
     pub pending_attack: Option<PendingAttack>,
     pub pending_ability: Option<PendingAbility>,
+    pub ability_activations: VecDeque<AbilityActivation>,
+    phase_checkpoint: Option<(u32, bool, TurnStage)>,
+    ability_stack: Vec<PendingAbility>,
+    watch_sources: Option<Vec<abilities::WatchSource>>,
+    used_card_abilities: std::collections::HashSet<(u64, String)>,
     zone_events: Vec<ZoneEvent>,
     next_zone_event: u64,
     effects: Arc<EffectCatalog>,
     ability_queue: std::collections::VecDeque<abilities::QueuedAbility>,
     timed_actions: Vec<delayed::TimedAction>,
+    timed_card_actions: Vec<delayed::TimedCardAction>,
     ending_turn: Option<bool>,
     resolving_end: bool,
     main_start_pending: Option<bool>,
@@ -305,6 +353,8 @@ pub struct MatchGame {
     pub trigger_result: Option<TriggerResult>,
     cpu_attack_index: usize,
     cpu_stage: TurnStage,
+    cpu_main_calls_done: usize,
+    cpu_main_acts_done: bool,
     mirror_style: Option<PlayStyle>,
     player_choices: Vec<Choice>,
     player_attacked: bool,
@@ -356,6 +406,7 @@ impl MatchGame {
             cpu,
             phase: Phase::Setup,
             turn: 1,
+            battle_count: 0,
             setup_stage: SetupStage::RockPaperScissors,
             rps_result: None,
             player_won_rps: None,
@@ -367,11 +418,17 @@ impl MatchGame {
             player_calls: 0,
             pending_attack: None,
             pending_ability: None,
+            ability_activations: VecDeque::new(),
+            phase_checkpoint: None,
+            ability_stack: Vec::new(),
+            watch_sources: None,
+            used_card_abilities: std::collections::HashSet::new(),
             zone_events: Vec::new(),
             next_zone_event: 0,
             effects: Arc::new(EffectCatalog::bundled()),
             ability_queue: abilities::empty_queue(),
             timed_actions: Vec::new(),
+            timed_card_actions: Vec::new(),
             ending_turn: None,
             resolving_end: false,
             main_start_pending: None,
@@ -379,6 +436,8 @@ impl MatchGame {
             trigger_result: None,
             cpu_attack_index: 0,
             cpu_stage: TurnStage::Stand,
+            cpu_main_calls_done: 0,
+            cpu_main_acts_done: false,
             mirror_style: style,
             player_choices: Vec::new(),
             player_attacked: false,
@@ -437,6 +496,9 @@ impl MatchGame {
     }
 
     pub fn ride(&mut self, hand_index: usize) {
+        if self.phase == Phase::Ride && !self.prepare_phase() {
+            return;
+        }
         if self.phase != Phase::Ride
             || self.pending_ability.is_some()
             || self.player.vanguard.is_none()
@@ -463,6 +525,9 @@ impl MatchGame {
     }
 
     pub fn skip_ride(&mut self) {
+        if self.phase == Phase::Ride && !self.prepare_phase() {
+            return;
+        }
         if self.phase == Phase::Ride && self.pending_ability.is_none() {
             self.player_choices.push(Choice::Ride {
                 card: None,
@@ -635,7 +700,10 @@ impl MatchGame {
         if !self.can_attack(attacker) {
             return false;
         }
-        let targets = self.attack_targets();
+        if !self.prepare_phase() {
+            return false;
+        }
+        let targets = self.attack_targets_for(attacker);
         let choice = Choice::Attack {
             attacker: attacker.into(),
             target: target.into(),
@@ -687,6 +755,19 @@ impl MatchGame {
             || !self.battle_object_present(false, attack.target, attack.target_object)
         {
             return None;
+        }
+        match source {
+            GuardSource::Hand(i)
+                if self
+                    .player
+                    .hand
+                    .get(i)
+                    .is_none_or(|c| !self.guard_hand_allowed(false, c)) =>
+            {
+                return None
+            }
+            GuardSource::Intercept(i) if !self.guard_intercept_allowed(false, i) => return None,
+            _ => {}
         }
         source.shield(&self.player, attack.target).or_else(|| {
             let GuardSource::Hand(i) = source else {
@@ -748,6 +829,20 @@ impl MatchGame {
                 return;
             }
         }
+        if self
+            .pending_attack
+            .as_ref()
+            .is_some_and(|a| a.step == BattleStep::Close && !a.end_events_queued)
+        {
+            let mut a = self.pending_attack.take().unwrap();
+            a.end_events_queued = true;
+            a = self.release_guardians(a);
+            self.pending_attack = Some(a);
+            self.queue_battle_end_events();
+            if self.pending_ability.is_some() {
+                return;
+            }
+        }
         let Some(mut attack) = self.pending_attack.take() else {
             return;
         };
@@ -764,6 +859,8 @@ impl MatchGame {
         {
             attack.cancelled = true;
             attack.step = BattleStep::Close;
+            self.pending_attack = Some(attack);
+            return;
         }
         if attack.decision.is_some() {
             self.pending_attack = Some(attack);
@@ -801,6 +898,9 @@ impl MatchGame {
             self.pending_attack = Some(attack);
             self.refresh_battle_power();
             self.capture_outcome();
+            if self.winner.is_none() {
+                self.settle_zone_events();
+            }
             return;
         }
         match attack.step {
@@ -843,6 +943,7 @@ impl MatchGame {
                 if attack.remaining_drive > 0 {
                     attack.remaining_drive -= 1;
                     let checked = self.draw_to_zone(attack.cpu_attacking, Zone::Trigger);
+                    let triggers_allowed = self.triggers_allowed(attack.cpu_attacking);
                     let (owner, other) = if attack.cpu_attacking {
                         (&mut self.cpu, &self.player)
                     } else {
@@ -858,8 +959,18 @@ impl MatchGame {
                             &card,
                             owner,
                             other.damage.len(),
+                            true,
                         ));
-                        prepare_trigger_check(&mut attack, owner, card);
+                        let revealed = card.clone();
+                        if !triggers_allowed {
+                            if let Some(r) = self.check_reveal.as_mut() {
+                                r.triggers_nullified = true;
+                                r.trigger_active = false;
+                                r.secondary_available = false;
+                            }
+                        }
+                        prepare_trigger_check(&mut attack, owner, card, triggers_allowed);
+                        self.enqueue_drive_reveal(&attack, &revealed);
                     }
                 } else {
                     attack.step = BattleStep::Damage;
@@ -892,7 +1003,8 @@ impl MatchGame {
                         attack.target,
                         attack.target_object,
                     );
-                    let (offense, defense) = if attack.cpu_attacking {
+                    let critical = self.unit_critical(attack.cpu_attacking, attack.attacker);
+                    let (_offense, defense) = if attack.cpu_attacking {
                         (&self.cpu, &mut self.player)
                     } else {
                         (&self.player, &mut self.cpu)
@@ -914,12 +1026,7 @@ impl MatchGame {
                                 attack.step = BattleStep::Close;
                             }
                             AttackUnit::Vanguard => {
-                                attack.remaining_damage = attack
-                                    .attacker
-                                    .unit(offense)
-                                    .map_or(1, Unit::critical)
-                                    .max(0)
-                                    as usize
+                                attack.remaining_damage = critical.max(0) as usize
                             }
                         }
                     } else {
@@ -934,6 +1041,7 @@ impl MatchGame {
                 } else if attack.remaining_damage > 0 {
                     attack.remaining_damage -= 1;
                     let checked = self.draw_to_zone(!attack.cpu_attacking, Zone::Trigger);
+                    let triggers_allowed = self.triggers_allowed(!attack.cpu_attacking);
                     let (owner, other) = if !attack.cpu_attacking {
                         (&mut self.cpu, &self.player)
                     } else {
@@ -949,8 +1057,16 @@ impl MatchGame {
                             &card,
                             owner,
                             other.damage.len(),
+                            true,
                         ));
-                        prepare_trigger_check(&mut attack, owner, card);
+                        if !triggers_allowed {
+                            if let Some(r) = self.check_reveal.as_mut() {
+                                r.triggers_nullified = true;
+                                r.trigger_active = false;
+                                r.secondary_available = false;
+                            }
+                        }
+                        prepare_trigger_check(&mut attack, owner, card, triggers_allowed);
                     }
                 } else {
                     attack.step = BattleStep::Close;
@@ -964,6 +1080,7 @@ impl MatchGame {
                         .chain(owner.rear.iter_mut().flatten())
                     {
                         unit.battle_power_bonus = 0;
+                        unit.battle_critical_bonus = 0;
                         unit.granted_abilities.retain(|g| !g.battle_only);
                     }
                 }
@@ -980,6 +1097,7 @@ impl MatchGame {
                         unit.rested = false;
                         let name = unit.card.name;
                         self.log(format!("{name} stands after hitting a rear-guard."));
+                        self.notify_stood(attack.cpu_attacking, attack.attacker);
                     }
                 }
                 attack = self.release_guardians(attack);
@@ -1003,7 +1121,9 @@ impl MatchGame {
         let checking = attack.checked_card.is_some();
         self.pending_attack = Some(attack);
         self.refresh_battle_power();
-        self.settle_zone_events();
+        if !checking {
+            self.settle_zone_events();
+        }
         if !checking {
             self.capture_outcome();
         }
@@ -1098,6 +1218,12 @@ impl MatchGame {
     }
 
     fn publish_trigger_result(&mut self, result: TriggerResult) {
+        if result.part == TriggerPart::Stand {
+            if let TriggerOutcome::Unit { target, .. } = &result.outcome {
+                self.notify_stood(result.cpu, *target);
+            }
+        }
+
         let fighter = if result.cpu {
             self.cpu.name.as_str()
         } else {
@@ -1257,6 +1383,9 @@ impl MatchGame {
     }
 
     pub fn advance_cpu_turn(&mut self) {
+        if !self.prepare_phase() {
+            return;
+        }
         if self.phase != Phase::Cpu
             || self.pending_attack.is_some()
             || self.pending_ability.is_some()
@@ -1266,7 +1395,7 @@ impl MatchGame {
         }
         match self.cpu_stage {
             TurnStage::Stand => {
-                ready_player(&mut self.cpu);
+                self.stand_phase(true);
                 self.cpu_stage = TurnStage::Draw;
             }
             TurnStage::Draw => {
@@ -1299,26 +1428,31 @@ impl MatchGame {
                     .as_ref()
                     .map(personal_ai::call_count)
                     .unwrap_or(2);
-                for _ in 0..calls {
+                while self.cpu_main_calls_done < calls {
                     let choice = if let Some(style) = &self.mirror_style {
                         personal_ai::best_call(&self.cpu, style, self.turn)
                     } else {
                         cpu_call(&self.cpu)
                     };
                     if let Some((index, slot)) = choice {
+                        self.cpu_main_calls_done += 1;
                         let id = self.cpu.hand[index].instance_id;
                         self.move_card(true, id, Zone::Hand, Zone::Rear(slot), MoveReason::Call)
                             .expect("valid CPU call");
                         self.queue_on_place(true, AttackUnit::Rear(slot));
                     } else {
+                        self.cpu_main_calls_done = calls;
                         break;
                     }
-                    if self.winner.is_some() {
+                    if self.winner.is_some() || self.pending_ability.is_some() {
                         return;
                     }
                 }
-                self.cpu_activated_abilities();
-                if self.winner.is_some() {
+                if !self.cpu_main_acts_done {
+                    self.cpu_main_acts_done = true;
+                    self.cpu_activated_abilities();
+                }
+                if self.winner.is_some() || self.pending_ability.is_some() {
                     return;
                 }
                 self.cpu_stage = if self.turn == 1 {
@@ -1380,7 +1514,7 @@ impl MatchGame {
         if !self.open_attack(true, attacker, target, boost) {
             let mut opened = false;
             for source in AttackUnit::FRONT_ROW {
-                for destination in AttackUnit::FRONT_ROW {
+                for destination in self.attack_targets_for_side(true, source) {
                     if self.open_attack(true, source, destination, false) {
                         opened = true;
                         break;
@@ -1465,12 +1599,21 @@ impl MatchGame {
         }
         let (power, defense, _) = self.battle_totals().unwrap();
         let needed = power - defense + 1;
-        let critical = attacker
-            .unit(&self.player)
-            .filter(|u| u.object_id == object)
-            .map_or(1, Unit::critical);
+        let critical = if self.battle_object_present(false, attacker, object) {
+            self.unit_critical(false, attacker)
+        } else {
+            1
+        };
         // Guard policies choose from a snapshot; only the zone engine mutates the match.
         let mut snapshot = self.cpu.clone();
+        snapshot.hand.retain(|c| self.guard_hand_allowed(true, c));
+        for i in [1, 3] {
+            if !self.guard_intercept_allowed(true, i) {
+                if let Some(u) = &mut snapshot.rear[i] {
+                    u.intercept_disabled = true;
+                }
+            }
+        }
         let chosen = if let Some(style) = &self.mirror_style {
             personal_ai::guard(&mut snapshot, target, needed, critical, style)
         } else {
@@ -1480,7 +1623,11 @@ impl MatchGame {
             self.cpu
                 .hand
                 .iter()
-                .find(|c| c.grade <= self.cpu.grade() && self.guardian_prevents_hit(true, c))
+                .find(|c| {
+                    c.grade <= self.cpu.grade()
+                        && self.guard_hand_allowed(true, c)
+                        && self.guardian_prevents_hit(true, c)
+                })
                 .cloned()
                 .into_iter()
                 .collect::<Vec<_>>()
@@ -1508,7 +1655,10 @@ impl MatchGame {
         target: AttackUnit,
         use_boost: bool,
     ) -> bool {
-        if !self.continuous_can_attack(cpu_attacking, attacker, Some(target))
+        if !self
+            .attack_targets_for_side(cpu_attacking, attacker)
+            .contains(&target)
+            || !self.continuous_can_attack(cpu_attacking, attacker, Some(target))
             || use_boost && !self.continuous_can_boost(cpu_attacking, attacker)
         {
             return false;
@@ -1527,7 +1677,7 @@ impl MatchGame {
         } else {
             (&mut self.player, &mut self.cpu)
         };
-        if !attacker.can_attack(offense) || !target.can_be_targeted(defense) {
+        if !attacker.can_attack(offense) || target.unit(defense).is_none_or(|u| u.locked) {
             return false;
         }
         let booster = if use_boost {
@@ -1579,7 +1729,9 @@ impl MatchGame {
                 intercepted: false,
             }
         });
+        self.battle_count += 1;
         self.pending_attack = Some(PendingAttack {
+            number: self.battle_count,
             attacker_object: attacking_unit.object_id,
             target_object,
             attacker_card: attacking_unit.card.clone(),
@@ -1587,6 +1739,7 @@ impl MatchGame {
             booster_object,
             booster_card,
             hit_events_queued: false,
+            end_events_queued: false,
             cancelled: false,
             prevent_hit: false,
             guard_prepared: false,
@@ -1597,6 +1750,10 @@ impl MatchGame {
             attack_power,
             target_power,
             guardians,
+            guardian_shields: std::collections::HashMap::new(),
+            guard_hand_filters: Vec::new(),
+            block_intercepts: false,
+            end_moves: Vec::new(),
             step: BattleStep::Guard,
             checked_card: None,
             decision: None,
@@ -1620,6 +1777,7 @@ impl MatchGame {
     }
 
     fn start_player_turn(&mut self) {
+        self.battle_count = 0;
         self.turn += 1;
         self.player_calls = 0;
         self.player_attacked = false;
@@ -1628,10 +1786,29 @@ impl MatchGame {
         self.log(format!("Turn {} — your Stand phase.", self.turn));
     }
 
+    fn stand_phase(&mut self, cpu: bool) {
+        let stood = std::iter::once(AttackUnit::Vanguard)
+            .chain((0..5).map(AttackUnit::Rear))
+            .filter(|&source| {
+                source
+                    .unit(if cpu { &self.cpu } else { &self.player })
+                    .is_some_and(|u| u.rested && !u.locked)
+            })
+            .collect::<Vec<_>>();
+        ready_player(if cpu { &mut self.cpu } else { &mut self.player });
+        for source in stood {
+            self.notify_stood(cpu, source);
+        }
+        self.settle_zone_events();
+    }
+
     pub fn advance_player_turn(&mut self) {
+        if !self.prepare_phase() {
+            return;
+        }
         match self.phase {
             Phase::Stand => {
-                ready_player(&mut self.player);
+                self.stand_phase(false);
                 self.phase = Phase::Draw;
             }
             Phase::Draw => {
@@ -1656,6 +1833,7 @@ impl MatchGame {
         }
         if self.winner.is_some() {
             self.timed_actions.clear();
+            self.timed_card_actions.clear();
             self.ending_turn = None;
             self.main_start_pending = None;
             self.pending_ability = None;
@@ -1680,6 +1858,7 @@ fn clear_turn_bonuses(player: &mut Player) {
         unit.restand_on_rear_hit = false;
         unit.twin_drive_disabled = false;
         unit.restraint_disabled = false;
+        unit.intercept_disabled = false;
         unit.battle_power_bonus = 0;
     }
 }
@@ -1711,9 +1890,9 @@ fn apply_trigger_part(player: &mut Player, target: AttackUnit, part: TriggerPart
     }
 }
 
-fn prepare_trigger_check(attack: &mut PendingAttack, owner: &Player, card: Card) {
+fn prepare_trigger_check(attack: &mut PendingAttack, owner: &Player, card: Card, enabled: bool) {
     attack.trigger_parts.clear();
-    if card.is_trigger() && matches_clan(owner, &card) {
+    if enabled && card.is_trigger() && matches_clan(owner, &card) {
         let effect = match card.trigger {
             Trigger::Critical => TriggerPart::Critical,
             Trigger::Stand => TriggerPart::Stand,
@@ -1727,20 +1906,29 @@ fn prepare_trigger_check(attack: &mut PendingAttack, owner: &Player, card: Card)
 }
 
 fn ready_player(player: &mut Player) {
-    clear_turn_bonuses(player);
-    for unit in player.rear.iter_mut().flatten() {
-        unit.rested = false;
-        unit.power_bonus = 0;
-    }
-    if let Some(vanguard) = player.vanguard.as_mut() {
-        vanguard.rested = false;
-        vanguard.power_bonus = 0;
+    // End phase expires turn effects. Start-phase effects must survive standing.
+    for unit in player
+        .vanguard
+        .iter_mut()
+        .chain(player.rear.iter_mut().flatten())
+        .filter(|u| !u.locked)
+    {
+        if !unit.skip_next_stand {
+            unit.rested = false;
+        }
+        unit.skip_next_stand = false;
     }
 }
 
 fn unlock_rear_guards(player: &mut Player) {
     for unit in player.rear.iter_mut().flatten() {
-        unit.locked = false;
+        if unit.locked {
+            // Unlock creates a new field object; old modifiers and remembered
+            // unit references do not attach to the returning card (CR 10.24).
+            let mut card = unit.card.clone();
+            card.zone_object_id = crate::game::card::next_card_id();
+            *unit = Unit::new(card);
+        }
     }
 }
 
@@ -1789,7 +1977,7 @@ impl GuardSource {
                 }
                 &interceptor
                     .unit(defender)
-                    .filter(|unit| unit.card.grade == 2)?
+                    .filter(|unit| unit.card.grade == 2 && !unit.intercept_disabled)?
                     .card
             }
         };
@@ -2429,6 +2617,9 @@ mod tests {
             twin_drive_disabled: false,
             restraint_disabled: false,
             battle_power_bonus: 0,
+            battle_critical_bonus: 0,
+            skip_next_stand: false,
+            intercept_disabled: false,
             card: card("Rested booster", 1, 7000, 5000),
             rested: true,
             power_bonus: 5000,
@@ -2868,3 +3059,7 @@ mod tests {
         assert!(!game.player.rear[0].as_ref().unwrap().locked);
     }
 }
+
+#[cfg(test)]
+#[path = "engine/phase_tests.rs"]
+mod phase_tests;

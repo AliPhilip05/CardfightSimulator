@@ -27,13 +27,15 @@ pub(super) fn draw(game: &MatchGame, art: &CardArt, page: &mut usize) -> Option<
         .pending_ability
         .as_ref()
         .is_some_and(|p| p.step == AbilityStep::Cost);
+    let heading = game.ability_card_heading();
+    let top_choice = game.ability_is_top_deck_choice();
     draw_text(
         if paying {
             "PAY ABILITY COST"
-        } else if searching {
+        } else if searching && heading.ends_with("DECK") {
             "SEARCH YOUR DECK"
         } else {
-            "DISCARD 1"
+            &heading
         },
         x + 24.0,
         y + 38.0,
@@ -43,10 +45,14 @@ pub(super) fn draw(game: &MatchGame, art: &CardArt, page: &mut usize) -> Option<
     draw_text(
         if paying {
             "Choose a card to pay the cost. Hover + V or middle-click for details."
+        } else if top_choice && game.ability_top_deck_can_bottom() {
+            "Select the card to put it on the bottom, or keep it on top."
+        } else if top_choice {
+            "Inspect the card, then select it to leave it on top."
         } else if searching {
-            "Choose up to one card. Hover + V or middle-click for details."
+            "Choose the next card for this skill. Hover + V or middle-click for details."
         } else {
-            "Choose one hand card to discard. Hover + V or middle-click for details."
+            "Choose the card for this effect. Hover + V or middle-click for details."
         },
         x + 24.0,
         y + 65.0,
@@ -72,7 +78,21 @@ pub(super) fn draw(game: &MatchGame, art: &CardArt, page: &mut usize) -> Option<
             card_h,
         );
         let card = game.ability_choice_card(index).unwrap();
-        draw_card_face(rect, card, false, art.textures());
+        let face_down = game.ability_choice_face_down(index);
+        if face_down {
+            draw_round_panel(rect.x, rect.y, rect.w, rect.h, PANEL, CYAN);
+            draw_centered("FACE DOWN", rect.x, rect.center().y, rect.w, 20.0, CREAM);
+            draw_centered(
+                &format!("Damage {}", index + 1),
+                rect.x,
+                rect.center().y + 28.0,
+                rect.w,
+                16.0,
+                MUTED,
+            );
+        } else {
+            draw_card_face(rect, card, false, art.textures());
+        }
         if !game.ability_card_choices().contains(&index) {
             draw_rectangle(
                 rect.x,
@@ -91,7 +111,7 @@ pub(super) fn draw(game: &MatchGame, art: &CardArt, page: &mut usize) -> Option<
                 2.0,
                 GOLD,
             );
-            if super::card_inspector::detail_requested() {
+            if !face_down && super::card_inspector::detail_requested() {
                 return Some(MatchAction::InspectAbilityCard { index });
             }
             if is_mouse_button_pressed(MouseButton::Left)
@@ -115,18 +135,30 @@ pub(super) fn draw(game: &MatchGame, art: &CardArt, page: &mut usize) -> Option<
     if control(">", Rect::new(x + 170.0, by, 48.0, 38.0), *page + 1 < pages) {
         *page += 1;
     }
+    if game.can_finish_ability_selection()
+        && control(
+            "DONE SELECTING",
+            Rect::new(x + 235.0, by, 205.0, 38.0),
+            true,
+        )
+    {
+        return Some(MatchAction::FinishAbilitySelection);
+    }
     if control(
         if !searching {
             "CANCEL BEFORE PAYMENT"
+        } else if top_choice {
+            "KEEP ON TOP"
         } else {
-            "CHOOSE NONE & SHUFFLE"
+            "CHOOSE NONE"
         },
         Rect::new(x + w - 285.0, by, 260.0, 38.0),
-        searching
-            || game
-                .pending_ability
-                .as_ref()
-                .is_some_and(|p| p.can_cancel()),
+        game.can_skip_ability_search()
+            || !searching
+                && game
+                    .pending_ability
+                    .as_ref()
+                    .is_some_and(|p| p.can_cancel()),
     ) {
         return Some(if !searching {
             MatchAction::DeclineAbility

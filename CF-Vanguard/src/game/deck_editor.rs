@@ -135,6 +135,37 @@ pub fn is_trigger(card: &Value) -> bool {
         .any(|kind| field(card, "card_trigger").contains(kind))
 }
 
+pub fn copy_limit(record: &Value) -> usize {
+    static RULES: std::sync::OnceLock<super::effects::EffectCatalog> = std::sync::OnceLock::new();
+    let rules = RULES.get_or_init(|| {
+        super::effects::EffectCatalog::load_runtime().expect("catalog-derived deck rules")
+    });
+    let id = field(record, "card_number");
+    let name = field(record, "card_name");
+    let abilities = if id.is_empty() {
+        rules.for_card(name)
+    } else {
+        rules.for_printing(id)
+    };
+    abilities
+        .iter()
+        .filter(|a| a.unsupported.is_none())
+        .flat_map(|a| &a.effects)
+        .filter_map(|e| {
+            if let super::effects::Effect::DeckLimit { name: n, count } = e {
+                if n == name {
+                    Some(*count)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        })
+        .max()
+        .unwrap_or(4)
+}
+
 #[derive(Clone, Default)]
 pub struct EditedDeck {
     pub cards: Vec<usize>,
@@ -155,8 +186,8 @@ impl EditedDeck {
         if self.cards.len() >= 50 {
             return Err("Deck full. Remove a card first.");
         }
-        if self.copies(index, records) >= 4 {
-            return Err("Four copies maximum, including other printings.");
+        if self.copies(index, records) >= copy_limit(&records[index]) {
+            return Err("Copy limit reached for this card, including other printings.");
         }
         if self
             .cards
@@ -195,8 +226,8 @@ impl EditedDeck {
             }
             let count = counts.entry(field(card, "card_name")).or_insert(0);
             *count += 1;
-            if *count > 4 {
-                return Err("Four copies maximum, including other printings.");
+            if *count > copy_limit(card) {
+                return Err("Copy limit reached for this card, including other printings.");
             }
             triggers += usize::from(is_trigger(card));
             sentinels += usize::from(field(card, "text").contains("[CONT]:Sentinel"));

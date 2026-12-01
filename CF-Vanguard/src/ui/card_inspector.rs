@@ -138,6 +138,7 @@ pub(super) struct CardInspector {
     pub open: bool,
     card: Option<Card>,
     source: Option<AttackUnit>,
+    zone_source: Option<(crate::game::effects::CardZone, u64)>,
     selected_ability: usize,
     scroll: usize,
     pub hovered: Option<Card>,
@@ -147,10 +148,16 @@ impl CardInspector {
     pub(super) fn show(&mut self, card: Card, source: Option<AttackUnit>, ability_index: usize) {
         self.card = Some(card);
         self.source = source;
+        self.zone_source = None;
         self.selected_ability = ability_index;
         self.scroll = 0;
         self.open = true;
         self.opened_at = get_time();
+    }
+    pub(super) fn show_zone(&mut self, card: Card, zone: crate::game::effects::CardZone) {
+        let id = card.instance_id;
+        self.show(card, None, 0);
+        self.zone_source = Some((zone, id));
     }
     pub(super) fn paused_for(&self) -> f64 {
         (get_time() - self.opened_at).max(0.0)
@@ -243,11 +250,14 @@ impl CardInspector {
                 MUTED,
             );
         }
-        let options = game
-            .ability_options(false)
-            .into_iter()
-            .filter(|o| Some(o.source) == self.source)
-            .collect::<Vec<_>>();
+        let options = if let Some((zone, id)) = self.zone_source {
+            game.zone_ability_options(false, zone, id)
+        } else {
+            game.ability_options(false)
+                .into_iter()
+                .filter(|o| Some(o.source) == self.source)
+                .collect::<Vec<_>>()
+        };
         let pending = game.pending_ability.as_ref().filter(|p| {
             p.card_name == card.name
                 && (p.soul_index.is_some() || Some(p.source) == self.source)
@@ -370,9 +380,17 @@ impl CardInspector {
                 Rect::new(tx + 126.0, fy + 45.0, 210.0, 42.0),
                 option.unavailable.is_none(),
             ) {
-                action = Some(MatchAction::ActivateAbility {
-                    source: option.source,
-                    index: option.index,
+                action = Some(if let Some((zone, card_id)) = self.zone_source {
+                    MatchAction::ActivateZoneAbility {
+                        zone,
+                        card_id,
+                        index: option.index,
+                    }
+                } else {
+                    MatchAction::ActivateAbility {
+                        source: option.source,
+                        index: option.index,
+                    }
                 });
             }
         } else {

@@ -9,6 +9,7 @@ mod cards;
 mod check_animation;
 mod deck_workshop;
 mod drawing;
+mod effect_animation;
 mod fighters;
 mod match_decks;
 mod match_flow;
@@ -138,6 +139,15 @@ enum MatchAction {
     },
     AcceptAbility,
     DeclineAbility,
+    InspectZoneCard {
+        zone: crate::game::effects::CardZone,
+        card_id: u64,
+    },
+    ActivateZoneAbility {
+        zone: crate::game::effects::CardZone,
+        card_id: u64,
+        index: usize,
+    },
     ActivateAbility {
         source: AttackUnit,
         index: usize,
@@ -174,6 +184,7 @@ pub struct App {
     fighters: FighterArt,
     power_display: PowerDisplay,
     check_animation: CheckAnimation,
+    effect_animation: effect_animation::EffectAnimation,
     phase_transition: phase_transition::PhaseTransition,
     card_records: Vec<serde_json::Value>,
     card_art: CardArt,
@@ -242,24 +253,17 @@ impl App {
                     "../assets/tabletop/aichi-sleeve.png"
                 )),
                 kai_sleeve: embedded_texture(include_bytes!("../assets/tabletop/kai-sleeve.png")),
-                critical_icon: {
-                    let mut image = Image::from_file_with_format(
-                        include_bytes!("../assets/tabletop/critical-icon.png"),
-                        Some(ImageFormat::Png),
-                    )
-                    .expect("critical icon must be a valid PNG");
-                    // Preserve the downloaded alpha mask and tint the symbol at draw time.
-                    for pixel in image.bytes.chunks_exact_mut(4) {
-                        pixel[..3].fill(255);
-                    }
-                    let texture = Texture2D::from_image(&image);
-                    texture.set_filter(FilterMode::Linear);
-                    texture
-                },
+                battle_circle: embedded_mask_texture(include_bytes!(
+                    "../assets/tabletop/battle-circle.png"
+                )),
+                critical_icon: embedded_mask_texture(include_bytes!(
+                    "../assets/tabletop/critical-icon.png"
+                )),
             },
             fighters: FighterArt::new(),
             power_display: PowerDisplay::default(),
             check_animation: CheckAnimation::default(),
+            effect_animation: effect_animation::EffectAnimation::default(),
             phase_transition: phase_transition::PhaseTransition::default(),
             card_art: CardArt::new(&card_records),
             deck_workshop: DeckWorkshop::new(&card_records),
@@ -530,16 +534,33 @@ impl App {
     }
 
     fn draw_match(&mut self) {
-        if let Some(game) = self.match_game.as_ref() {
-            if self.phase_transition.observe(game, get_time()) {
-                self.cpu_continue_at =
-                    self.cpu_continue_at.max(get_time()) + phase_transition::PHASE_BANNER_SECONDS;
+        if let Some(game) = self.match_game.as_mut() {
+            if !self.effect_animation.active(get_time()) {
+                game.prepare_phase();
             }
+            if self.effect_animation.observe(game, get_time()) {
+                self.cpu_continue_at =
+                    self.cpu_continue_at.max(get_time()) + effect_animation::EFFECT_SECONDS;
+            }
+        }
+        if let Some(game) = self.match_game.as_ref() {
+            if game.pending_ability.is_none()
+                && !self.effect_animation.active(get_time())
+                && self.phase_transition.observe(game, get_time())
+            {
+                self.cpu_continue_at = self.cpu_continue_at.max(get_time() + phase_delay(game))
+                    + phase_transition::PHASE_BANNER_SECONDS;
+            }
+        }
+        if let Some(game) = self.match_game.as_ref() {
+            self.check_animation
+                .observe(game.check_reveal.as_ref(), get_time());
         }
         let check_busy = self.check_animation.active(get_time());
         let paused = self.inspector.open
             || self.ability_menu.open
-            || self.phase_transition.active(get_time());
+            || self.phase_transition.active(get_time())
+            || self.effect_animation.active(get_time());
         if self
             .match_game
             .as_ref()
@@ -553,6 +574,19 @@ impl App {
                 let game = self.match_game.as_mut().unwrap();
                 game.begin_fight();
                 self.cpu_continue_at = get_time() + phase_delay(game);
+            }
+        }
+        if let Some(game) = self.match_game.as_mut() {
+            if !paused
+                && !check_busy
+                && get_time() >= self.cpu_continue_at
+                && game
+                    .pending_ability
+                    .as_ref()
+                    .is_some_and(|p| p.step == AbilityStep::Reveal)
+            {
+                game.finish_ability_reveal();
+                self.cpu_continue_at = get_time() + 0.55;
             }
         }
         if let Some(game) = self.match_game.as_mut() {
@@ -578,10 +612,9 @@ impl App {
         }
         if let Some(game) = self.match_game.as_mut() {
             if !paused
-                && game
-                    .pending_attack
-                    .as_ref()
-                    .is_some_and(|a| a.step != BattleStep::Guard && a.decision.is_none())
+                && game.pending_attack.as_ref().is_some_and(|a| {
+                    (a.step != BattleStep::Guard || !a.cpu_attacking) && a.decision.is_none()
+                })
                 && !check_busy
                 && get_time() >= self.cpu_continue_at
             {
@@ -594,10 +627,19 @@ impl App {
                     };
             }
         }
-        if let Some(game) = self.match_game.as_ref() {
-            if self.phase_transition.observe(game, get_time()) {
+        if let Some(game) = self.match_game.as_mut() {
+            if self.effect_animation.observe(game, get_time()) {
                 self.cpu_continue_at =
-                    self.cpu_continue_at.max(get_time()) + phase_transition::PHASE_BANNER_SECONDS;
+                    self.cpu_continue_at.max(get_time()) + effect_animation::EFFECT_SECONDS;
+            }
+        }
+        if let Some(game) = self.match_game.as_ref() {
+            if game.pending_ability.is_none()
+                && !self.effect_animation.active(get_time())
+                && self.phase_transition.observe(game, get_time())
+            {
+                self.cpu_continue_at = self.cpu_continue_at.max(get_time() + phase_delay(game))
+                    + phase_transition::PHASE_BANNER_SECONDS;
             }
             self.check_animation
                 .observe(game.check_reveal.as_ref(), get_time());
@@ -608,6 +650,9 @@ impl App {
             .map(visible_card_names)
             .unwrap_or_default();
         if let Some(name) = self.check_animation.revealed_name(get_time()) {
+            card_names.push(name.to_owned());
+        }
+        if let Some(name) = self.effect_animation.card_name(get_time()) {
             card_names.push(name.to_owned());
         }
         self.card_art.preload(&card_names);
@@ -678,7 +723,7 @@ impl App {
             );
             draw_decision_banner(
                 &prompt,
-                if game.pending_ability.is_some() {
+                if game.pending_ability.is_some() && game.pending_attack.is_none() {
                     side_panel
                 } else {
                     layout.decision
@@ -696,7 +741,19 @@ impl App {
                 }
             }
         }
-        self.power_display.draw(prompt.combat, layout.power);
+        if self.power_display.draw(
+            game,
+            &battlefield,
+            &self.tabletop_art.battle_circle,
+            Rect::new(
+                layout.actions.x,
+                92.0,
+                layout.actions.w,
+                (layout.actions.y - 112.0).min(224.0),
+            ),
+        ) {
+            self.cpu_continue_at = self.cpu_continue_at.max(get_time() + 0.85);
+        }
         let selected_hand = match self.guard_selection {
             Some(GuardSelection::Hand(index)) => Some(index),
             _ => self.selected_hand_card,
@@ -718,7 +775,12 @@ impl App {
                 draw_progress,
             );
         }
-        if self.phase_transition.active(get_time()) {
+        if self.effect_animation.active(get_time()) {
+            self.effect_animation
+                .draw(self.card_art.textures(), get_time());
+            return;
+        }
+        if game.pending_ability.is_none() && self.phase_transition.active(get_time()) {
             self.phase_transition.draw(get_time());
             return;
         }
@@ -929,7 +991,7 @@ impl App {
                 {
                     highlights.player_rear[slot] = Some(if boost { GOLD } else { CYAN });
                 }
-                for target in game.attack_targets() {
+                for target in game.attack_targets_for(attacker) {
                     mark_field_unit(&mut highlights, target, true, RED);
                 }
             }
@@ -947,9 +1009,31 @@ impl App {
 
     fn apply_match_action(&mut self, action: MatchAction) {
         match action {
+            MatchAction::InspectZoneCard { zone, card_id } => {
+                if let Some(game) = &self.match_game {
+                    let visible = zone != crate::game::effects::CardZone::Damage
+                        || game
+                            .player
+                            .damage
+                            .iter()
+                            .any(|d| d.card.instance_id == card_id && d.face_up);
+                    if visible {
+                        if let Some(card) = game
+                            .zone_cards(false, zone)
+                            .into_iter()
+                            .find(|c| c.instance_id == card_id)
+                        {
+                            self.inspector.show_zone(card.clone(), zone);
+                        }
+                    }
+                }
+                return;
+            }
             MatchAction::InspectAbilityCard { index } => {
                 if let Some(game) = &self.match_game {
-                    if game.ability_visible_cards().contains(&index) {
+                    if game.ability_visible_cards().contains(&index)
+                        && !game.ability_choice_face_down(index)
+                    {
                         self.inspector.show(
                             game.ability_choice_card(index).unwrap().clone(),
                             None,
@@ -1018,6 +1102,7 @@ impl App {
             | MatchAction::Menu
             | MatchAction::Abilities
             | MatchAction::InspectUnit { .. }
+            | MatchAction::InspectZoneCard { .. }
             | MatchAction::InspectAbilityCard { .. }
             | MatchAction::ViewPendingAbility => unreachable!(),
             MatchAction::Declare {
@@ -1040,6 +1125,13 @@ impl App {
             }
             MatchAction::DeclineAbility => {
                 game.decline_ability();
+            }
+            MatchAction::ActivateZoneAbility {
+                zone,
+                card_id,
+                index,
+            } => {
+                game.activate_zone_ability(zone, card_id, index);
             }
             MatchAction::ActivateAbility { source, index } => {
                 game.activate_ability(source, index);
@@ -1232,8 +1324,8 @@ impl App {
                         }
                     }
                     Some(AttackSelection::Target { attacker, boost }) => {
-                        if let Some(target) =
-                            enemy.filter(|target| game.attack_targets().contains(target))
+                        if let Some(target) = enemy
+                            .filter(|target| game.attack_targets_for(attacker).contains(target))
                         {
                             if boost {
                                 game.declare_attack(attacker, target, true);
@@ -1458,6 +1550,7 @@ impl App {
         self.ability_menu = AbilityMenu::default();
         self.inspector = CardInspector::default();
         self.check_animation = CheckAnimation::default();
+        self.effect_animation = effect_animation::EffectAnimation::default();
         self.phase_transition = phase_transition::PhaseTransition::default();
         self.mulligan_selection.clear();
         self.match_game = None;
@@ -1508,6 +1601,18 @@ fn mirror_tendencies(style: &PlayStyle) -> impl Iterator<Item = &'static str> {
 
 fn embedded_texture(bytes: &[u8]) -> Texture2D {
     let texture = Texture2D::from_file_with_format(bytes, Some(ImageFormat::Png));
+    texture.set_filter(FilterMode::Linear);
+    texture
+}
+
+/// Use a downloaded PNG's original alpha mask for runtime effect colors.
+fn embedded_mask_texture(bytes: &[u8]) -> Texture2D {
+    let mut image = Image::from_file_with_format(bytes, Some(ImageFormat::Png))
+        .expect("embedded mask must be a valid PNG");
+    for pixel in image.bytes.chunks_exact_mut(4) {
+        pixel[..3].fill(255);
+    }
+    let texture = Texture2D::from_image(&image);
     texture.set_filter(FilterMode::Linear);
     texture
 }

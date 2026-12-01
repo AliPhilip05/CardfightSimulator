@@ -43,3 +43,7 @@ This earlier native reference shows clan symbols, top sorting/grade controls, re
 ![Five-card redraw layout](images/opening-mulligan.png)
 
 These unchanged native captures use temporary review startup states to inspect each opening layout. The shipping application starts at Title and reaches these screens through normal fight loading. The review startup code is not included in the application.
+
+- [Ability engine rule research](research/ability-engine-rules.md): official rule sections used for selections, grants, timed effects, payments, and phase checkpoints.
+
+[Battle flow and effect animations](battle-flow.md) covers phase callbacks, source-card cut-ins, automatic attack continuation, and guard totals.

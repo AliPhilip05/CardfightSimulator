@@ -44,12 +44,18 @@ impl MatchPrompt {
                 AbilityStep::Offer => "AUTO ABILITY",
                 AbilityStep::CounterBlast | AbilityStep::Cost => "PAY COST FIRST",
                 AbilityStep::Effect => "RESOLVE EFFECT",
+                AbilityStep::Reveal => "CARD REVEAL",
+                AbilityStep::Call => "CALL SELECTED CARD",
+                AbilityStep::Order => "ORDER REMAINING CARDS",
             };
             prompt.title = pending.instruction();
             prompt.detail = match pending.step {
                 AbilityStep::Offer => format!("Cost: {}. {}. Activate this ability or decline.",pending.ability.cost_label(),pending.ability.summary()),
                 AbilityStep::CounterBlast => "Click face-up damage cards to turn them face down. Pay the full cost before the effect continues.".into(),
                 AbilityStep::Cost => "Choose the required soul/hand card or highlighted rear-guard. The full cost must be paid before the effect.".into(),
+                AbilityStep::Order => "Choose the next remaining card to place on the bottom of your deck.".into(),
+                AbilityStep::Call => "Choose a highlighted rear-guard circle for the selected card.".into(),
+                AbilityStep::Reveal => "This card is being revealed by an effect. Its trigger will not activate.".into(),
                 AbilityStep::Effect => format!("{}. Click a highlighted legal unit.",pending.ability.summary()),
             };
             prompt.accent = GOLD;
@@ -115,21 +121,21 @@ impl MatchPrompt {
                         "Choose a highlighted hand card or interceptor, or finish with the action on the right."
                     }
                 } else {
-                    "Resolve the attack to run checks and determine the result."
+                    "Opponent guards and resolves effects. Checks continue automatically."
                 }
             );
             prompt.combat = Some((attack.attack_power, attack.target_power, attack.shield()));
-            prompt.choice(
-                if !attack.cpu_attacking {
-                    "RESOLVE ATTACK"
-                } else if attack.guardians.is_empty() {
-                    "NO GUARD"
-                } else {
-                    "DONE GUARDING"
-                },
-                MatchAction::Resolve,
-                true,
-            );
+            if attack.cpu_attacking {
+                prompt.choice(
+                    if attack.guardians.is_empty() {
+                        "NO GUARD"
+                    } else {
+                        "DONE GUARDING"
+                    },
+                    MatchAction::Resolve,
+                    true,
+                );
+            }
             if guard_selection.is_some() {
                 prompt.choice("CANCEL SELECTION", MatchAction::CancelSelection, false);
             }
@@ -315,6 +321,18 @@ mod tests {
     use super::*;
     use crate::game::card::{Card, Unit};
     use crate::story::CHAPTERS;
+
+    #[test]
+    fn attacking_player_has_no_manual_resolve_command() {
+        let mut game = MatchGame::new(CHAPTERS[0]);
+        game.set_effect_catalog(Default::default());
+        game.phase = Phase::Battle;
+        game.turn = 2;
+        assert!(game.declare_attack(AttackUnit::Vanguard, AttackUnit::Vanguard, false));
+        let prompt = MatchPrompt::new(&game, None, None, None, None);
+        assert!(prompt.choices.is_empty());
+        assert!(prompt.combat.is_some());
+    }
 
     #[test]
     fn guard_decision_overrides_opponent_waiting_and_blocks_phase_actions() {

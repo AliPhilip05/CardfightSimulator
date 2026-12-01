@@ -6,6 +6,7 @@ pub enum Zone {
     Hand,
     Guardian,
     Trigger,
+    Reveal,
     Vanguard,
     Rear(usize),
     Damage,
@@ -17,21 +18,26 @@ pub enum Zone {
 pub enum MoveReason {
     Cost,
     Effect,
+    EffectBy(bool),
     Ride,
     Call,
     Battle,
     Guard,
     Check,
+    Reposition,
 }
 #[derive(Clone, Debug)]
 pub struct ZoneEvent {
     pub sequence: u64,
+    pub turn: u32,
     pub cpu: bool,
     pub card: Card,
     pub from: Zone,
     pub to: Zone,
     pub reason: MoveReason,
+    pub effect_controller: Option<bool>,
     pub last_known_unit: Option<Unit>,
+    pub last_known_abilities: Option<Vec<crate::game::effects::Ability>>,
 }
 impl MatchGame {
     pub(super) fn replace_vanguard(&mut self, cpu: bool, index: usize) -> Result<(), String> {
@@ -83,6 +89,41 @@ impl MatchGame {
             None
         }
     }
+    pub(super) fn card_in_zone(&self, cpu: bool, id: u64, zone: Zone) -> Option<&Card> {
+        let p = if cpu { &self.cpu } else { &self.player };
+        match zone {
+            Zone::Deck => p.deck.iter().find(|c| c.instance_id == id),
+            Zone::Hand => p.hand.iter().find(|c| c.instance_id == id),
+            Zone::Soul => p.soul.iter().find(|c| c.instance_id == id),
+            Zone::Drop => p.drop_zone.iter().find(|c| c.instance_id == id),
+            Zone::Bind => p.bind.iter().find(|c| c.instance_id == id),
+            Zone::Reveal => p.revealed.iter().find(|c| c.instance_id == id),
+            Zone::Damage => p
+                .damage
+                .iter()
+                .map(|d| &d.card)
+                .find(|c| c.instance_id == id),
+            Zone::Vanguard => p
+                .vanguard
+                .as_ref()
+                .map(|u| &u.card)
+                .filter(|c| c.instance_id == id),
+            Zone::Rear(i) => p
+                .rear
+                .get(i)?
+                .as_ref()
+                .map(|u| &u.card)
+                .filter(|c| c.instance_id == id),
+            Zone::Trigger => p.check_zone.as_ref().filter(|c| c.instance_id == id),
+            Zone::Guardian => self
+                .pending_attack
+                .as_ref()
+                .filter(|a| a.cpu_attacking != cpu)?
+                .guardians
+                .iter()
+                .find(|c| c.instance_id == id),
+        }
+    }
     fn card_locations(&self, cpu: bool, id: u64) -> Vec<Zone> {
         let p = if cpu { &self.cpu } else { &self.player };
         let mut locations = Vec::new();
@@ -92,6 +133,7 @@ impl MatchGame {
             (Zone::Soul, &p.soul),
             (Zone::Drop, &p.drop_zone),
             (Zone::Bind, &p.bind),
+            (Zone::Reveal, &p.revealed),
         ] {
             locations.extend(cards.iter().filter(|c| c.instance_id == id).map(|_| zone));
         }
@@ -176,7 +218,17 @@ impl MatchGame {
             return Err("Trigger check requires an empty check zone and a deck card".into());
         }
         if to == Zone::Vanguard
-            && (from != Zone::Hand || reason != MoveReason::Ride || owner.vanguard.is_some())
+            && (!matches!(
+                from,
+                Zone::Hand
+                    | Zone::Deck
+                    | Zone::Soul
+                    | Zone::Drop
+                    | Zone::Bind
+                    | Zone::Damage
+                    | Zone::Rear(_)
+            ) || reason != MoveReason::Ride
+                || owner.vanguard.is_some())
         {
             return Err("Vanguard placement requires a legal ride".into());
         }
@@ -195,13 +247,37 @@ impl MatchGame {
                 return Err("Destination must be an open rear circle".into());
             }
         }
+        let last_known_abilities = match from {
+            Zone::Vanguard => Some(self.definitions(cpu, AttackUnit::Vanguard)),
+            Zone::Rear(i) => Some(self.definitions(cpu, AttackUnit::Rear(i))),
+            _ => None,
+        };
+        let last_known_abilities = match from {
+            Zone::Vanguard | Zone::Rear(_) => self
+                .watch_sources
+                .as_ref()
+                .and_then(|sources| {
+                    sources.iter().find(|s| {
+                        s.cpu == cpu
+                            && Some(s.object)
+                                == match from {
+                                    Zone::Vanguard => owner.vanguard.as_ref().map(|u| u.object_id),
+                                    Zone::Rear(i) => owner.rear[i].as_ref().map(|u| u.object_id),
+                                    _ => None,
+                                }
+                    })
+                })
+                .map(|s| s.abilities.clone())
+                .or(last_known_abilities),
+            _ => last_known_abilities,
+        };
         let last_known_unit = match from {
             Zone::Vanguard => owner.vanguard.clone(),
             Zone::Rear(i) => owner.rear[i].clone(),
             _ => None,
         };
         let owner = if cpu { &mut self.cpu } else { &mut self.player };
-        let card = if from == Zone::Guardian {
+        let mut card = if from == Zone::Guardian {
             let a = self.pending_attack.as_mut().unwrap();
             let i = a
                 .guardians
@@ -229,6 +305,7 @@ impl MatchGame {
                         Zone::Soul => &mut owner.soul,
                         Zone::Drop => &mut owner.drop_zone,
                         Zone::Bind => &mut owner.bind,
+                        Zone::Reveal => &mut owner.revealed,
                         _ => unreachable!(),
                     };
                     let i = cards.iter().position(|c| c.instance_id == id).unwrap();
@@ -236,11 +313,27 @@ impl MatchGame {
                 }
             }
         };
+        let reposition = reason == MoveReason::Reposition
+            && matches!((from, to), (Zone::Rear(_), Zone::Rear(_)));
+        if !reposition {
+            card.zone_object_id = crate::game::card::next_card_id();
+        }
+        card.bound_by = if to == Zone::Bind {
+            self.pending_ability.as_ref().and_then(|p| p.source_object)
+        } else {
+            None
+        };
         let owner = if cpu { &mut self.cpu } else { &mut self.player };
         match to {
             Zone::Trigger => owner.check_zone = Some(card.clone()),
             Zone::Guardian => {}
-            Zone::Rear(i) => owner.rear[i] = Some(Unit::new(card.clone())),
+            Zone::Rear(i) => {
+                owner.rear[i] = Some(if reposition {
+                    last_known_unit.as_ref().unwrap().clone()
+                } else {
+                    Unit::new(card.clone())
+                })
+            }
             Zone::Damage => owner.damage.push(DamageCard {
                 card: card.clone(),
                 face_up: true,
@@ -250,6 +343,7 @@ impl MatchGame {
             Zone::Soul => owner.soul.push(card.clone()),
             Zone::Drop => owner.drop_zone.push(card.clone()),
             Zone::Bind => owner.bind.push(card.clone()),
+            Zone::Reveal => owner.revealed.push(card.clone()),
             Zone::Vanguard => owner.vanguard = Some(Unit::new(card.clone())),
         }
         owner.deck_out = owner.deck.is_empty();
@@ -263,12 +357,19 @@ impl MatchGame {
         self.next_zone_event += 1;
         self.zone_events.push(ZoneEvent {
             sequence: self.next_zone_event,
+            turn: self.turn,
             cpu,
             card: card.clone(),
             from,
             to,
             reason,
+            effect_controller: match reason {
+                MoveReason::EffectBy(actor) => Some(actor),
+                MoveReason::Effect => self.pending_ability.as_ref().map(|p| p.cpu),
+                _ => None,
+            },
             last_known_unit,
+            last_known_abilities,
         });
         if let Some(p) = self
             .pending_ability
@@ -277,8 +378,28 @@ impl MatchGame {
         {
             // A new field object is not the old ability's source merely because
             // the same physical card returned. Only explicit call-self can bind it.
-            p.source_lost = true;
+            if reposition {
+                if let Zone::Rear(i) = to {
+                    p.source = AttackUnit::Rear(i);
+                }
+            } else {
+                p.source_lost = true;
+            }
             p.soul_index = if to == Zone::Soul { Some(0) } else { None };
+        }
+        for parent in self
+            .ability_stack
+            .iter_mut()
+            .filter(|p| p.cpu == cpu && p.source_card.instance_id == id)
+        {
+            if reposition {
+                if let Zone::Rear(i) = to {
+                    parent.source = AttackUnit::Rear(i);
+                }
+            } else {
+                parent.source_lost = true;
+            }
+            parent.soul_index = if to == Zone::Soul { Some(0) } else { None };
         }
         let event = self.zone_events.last().unwrap().clone();
         self.queue_zone_event(&event);

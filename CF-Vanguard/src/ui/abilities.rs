@@ -6,6 +6,7 @@ use super::{
     drawing::{draw_centered, CREAM, CYAN, GOLD, MUTED, PANEL_LIGHT},
     MatchAction,
 };
+use crate::game::effects::CardZone;
 use crate::game::engine::{AttackUnit, MatchGame};
 use macroquad::prelude::*;
 
@@ -13,6 +14,8 @@ use macroquad::prelude::*;
 pub(super) struct AbilityMenu {
     pub open: bool,
     opened_at: f64,
+    zone: Option<CardZone>,
+    page: usize,
 }
 impl AbilityMenu {
     pub(super) fn show(&mut self) {
@@ -25,69 +28,112 @@ impl AbilityMenu {
     }
 
     pub(super) fn draw(&mut self, game: &MatchGame, art: &CardArt) -> Option<MatchAction> {
-        // Keep the field visible above a compact, cartridge-game-style card tray.
-        let units = field_units(game);
-        let w = (units.len().max(2) as f32 * 190.0 + 40.0).min(screen_width() * 0.94);
-        let h = (screen_height() * 0.39).clamp(250.0, 340.0);
+        let entries = if let Some(zone) = self.zone {
+            game.zone_cards(false, zone)
+                .into_iter()
+                .filter(|c| {
+                    zone != CardZone::Damage
+                        || game
+                            .player
+                            .damage
+                            .iter()
+                            .any(|d| d.card.instance_id == c.instance_id && d.face_up)
+                })
+                .map(|c| (None, c.clone()))
+                .collect::<Vec<_>>()
+        } else {
+            field_units(game)
+                .into_iter()
+                .map(|s| (Some(s), s.unit(&game.player).unwrap().card.clone()))
+                .collect::<Vec<_>>()
+        };
+        let per_page = 6;
+        let pages = entries.len().div_ceil(per_page).max(1);
+        self.page = self.page.min(pages - 1);
+        let w = (screen_width() * 0.94).min(1200.0);
+        let h = (screen_height() * 0.43).clamp(280.0, 410.0);
         let rect = Rect::new((screen_width() - w) * 0.5, screen_height() - h - 18.0, w, h);
         draw_card_panel(rect);
-        draw_text("YOUR FIELD", rect.x + 22.0, rect.y + 34.0, 24.0, CREAM);
-        if w > 760.0 {
-            draw_text(
-                "Choose a card to view its skills",
-                rect.x + 200.0,
-                rect.y + 33.0,
-                16.0,
-                MUTED,
-            );
-        }
-        let options = game.ability_options(false);
-        let cell_w = (rect.w - 40.0) / units.len().max(1) as f32;
-        let card_h = rect.h - 148.0;
-        let mouse: Vec2 = mouse_position().into();
+        draw_text("YOUR CARDS", rect.x + 22.0, rect.y + 32.0, 22.0, CREAM);
         let mut action = None;
-        for (slot, source) in units.iter().copied().enumerate() {
-            let unit = source.unit(&game.player).unwrap();
-            let source_options = options
-                .iter()
-                .filter(|option| option.source == source)
-                .collect::<Vec<_>>();
-            let ready = source_options
-                .iter()
-                .any(|option| option.unavailable.is_none());
+        for (i, (label, zone)) in [
+            ("FIELD", None),
+            ("HAND", Some(CardZone::Hand)),
+            ("SOUL", Some(CardZone::Soul)),
+            ("DROP", Some(CardZone::Drop)),
+            ("DAMAGE", Some(CardZone::Damage)),
+            ("BIND", Some(CardZone::Bind)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let bw = (rect.w - 44.0) / 6.0;
+            if menu_button(
+                label,
+                Rect::new(rect.x + 22.0 + i as f32 * bw, rect.y + 44.0, bw - 8.0, 26.0),
+            ) {
+                self.zone = zone;
+                self.page = 0;
+                return None;
+            }
+        }
+        let shown = entries
+            .iter()
+            .skip(self.page * per_page)
+            .take(per_page)
+            .collect::<Vec<_>>();
+        let cell_w = (rect.w - 44.0) / shown.len().max(1) as f32;
+        let card_h = (rect.h - 157.0).min((cell_w - 20.0) / 0.69);
+        let options = game.ability_options(false);
+        let mouse: Vec2 = mouse_position().into();
+        for (slot, (source, unit_card)) in shown.into_iter().enumerate() {
+            let source_options = if let Some(zone) = self.zone {
+                game.zone_ability_options(false, zone, unit_card.instance_id)
+            } else {
+                options
+                    .iter()
+                    .filter(|o| Some(o.source) == *source)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            let ready = source_options.iter().any(|o| o.unavailable.is_none());
             let ability_index = source_options
                 .iter()
-                .find(|option| option.unavailable.is_none())
+                .find(|o| o.unavailable.is_none())
                 .or(source_options.first())
-                .map_or(0, |option| option.index);
-            let cell_x = rect.x + 20.0 + slot as f32 * cell_w;
+                .map_or(0, |o| o.index);
+            let cell_x = rect.x + 22.0 + slot as f32 * cell_w;
             let card = Rect::new(
                 cell_x + (cell_w - card_h * 0.69) * 0.5,
-                rect.y + 77.0,
+                rect.y + 94.0,
                 card_h * 0.69,
                 card_h,
             );
             let hover = card.contains(mouse);
-            let accent = if hover {
-                GOLD
-            } else if ready {
-                CYAN
-            } else {
-                PANEL_LIGHT
-            };
             draw_rectangle_lines(
                 card.x - 3.0,
                 card.y - 3.0,
                 card.w + 6.0,
                 card.h + 6.0,
                 2.0,
-                accent,
+                if hover {
+                    GOLD
+                } else if ready {
+                    CYAN
+                } else {
+                    PANEL_LIGHT
+                },
             );
-            draw_card_face(card, &unit.card, false, art.textures());
+            draw_card_face(card, unit_card, false, art.textures());
             draw_centered(
-                circle_name(source),
+                source
+                    .map_or_else(
+                        || self.zone.unwrap().label().to_uppercase(),
+                        |s| circle_name(s).into(),
+                    )
+                    .as_str(),
                 cell_x,
-                rect.y + 67.0,
+                rect.y + 86.0,
                 cell_w,
                 12.0,
                 GOLD,
@@ -95,11 +141,11 @@ impl AbilityMenu {
             fitted_text(
                 source_options
                     .first()
-                    .map_or(unit.card.name, |option| option.card_name.as_str()),
+                    .map_or(unit_card.name, |o| o.card_name.as_str()),
                 cell_x + 5.0,
-                card.bottom() + 19.0,
+                card.bottom() + 20.0,
                 cell_w - 10.0,
-                16.0,
+                15.0,
                 CREAM,
             );
             draw_centered(
@@ -115,15 +161,22 @@ impl AbilityMenu {
                 if ready { CYAN } else { MUTED },
             );
             if hover && (is_mouse_button_pressed(MouseButton::Left) || detail_requested()) {
-                action = Some(MatchAction::InspectUnit {
-                    source,
-                    ability_index,
+                action = Some(if let Some(source) = source {
+                    MatchAction::InspectUnit {
+                        source: *source,
+                        ability_index,
+                    }
+                } else {
+                    MatchAction::InspectZoneCard {
+                        zone: self.zone.unwrap(),
+                        card_id: unit_card.instance_id,
+                    }
                 });
             }
         }
-        if units.is_empty() {
+        if entries.is_empty() {
             draw_centered(
-                "No face-up units on your field.",
+                "No visible cards in this zone.",
                 rect.x,
                 rect.center().y,
                 rect.w,
@@ -131,16 +184,23 @@ impl AbilityMenu {
                 MUTED,
             );
         }
+        let by = rect.bottom() - 35.0;
+        if self.page > 0 && menu_button("<", Rect::new(rect.x + 22.0, by, 44.0, 25.0)) {
+            self.page -= 1;
+        }
+        if self.page + 1 < pages && menu_button(">", Rect::new(rect.x + 80.0, by, 44.0, 25.0)) {
+            self.page += 1;
+        }
         draw_text(
-            "HOVER + V / MIDDLE CLICK: FULL CARD    CLICK: SKILLS",
-            rect.x + 22.0,
-            rect.bottom() - 17.0,
-            12.0,
+            &format!("{} / {}", self.page + 1, pages),
+            rect.x + 140.0,
+            by + 19.0,
+            14.0,
             MUTED,
         );
         if menu_button(
             "CLOSE",
-            Rect::new(rect.right() - 125.0, rect.y + 12.0, 105.0, 28.0),
+            Rect::new(rect.right() - 125.0, rect.y + 9.0, 105.0, 28.0),
         ) || is_key_pressed(KeyCode::Escape)
             || action.is_some()
         {

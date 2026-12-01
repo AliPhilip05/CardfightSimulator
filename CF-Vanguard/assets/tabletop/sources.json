@@ -389,5 +389,17 @@
     "source_page": "https://cardfight.fandom.com/wiki/File:Critical_icon.png",
     "processing": "Unchanged transparent PNG download. Runtime uses its alpha mask tinted gold.",
     "sha256": "edce08cf6055bc046000c665d75d9f3e193044ef2d0d9c2edb990403148c1b69"
+  },
+  {
+    "file": "tabletop/battle-circle.png",
+    "source_url": "https://www.clipartmax.com/png/full/296-2965513_665kib-900x771-vanguard-circle-cardfight-vanguard-symbol.png",
+    "source_page": "https://www.clipartmax.com/middle/m2H7H7N4d3d3N4Z5_665kib-900x771-vanguard-circle-cardfight-vanguard-symbol/",
+    "processing": "Unchanged transparent PNG. Runtime alpha mask tinted per fighter and rotated for battle totals.",
+    "sha256": "95883541cbaaf7505cbeba7c60bf12c24259fe5ce8226d395a26d0b3eceae717",
+    "size": [
+      883,
+      760
+    ],
+    "has_alpha": true
   }
 ]

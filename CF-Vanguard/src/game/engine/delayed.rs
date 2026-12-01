@@ -1,5 +1,13 @@
 //! Timed effects retain field-object references independently of their source.
 use super::*;
+use crate::game::effects::CardMove;
+
+pub(super) struct TimedCardAction {
+    turn: u32,
+    cpu: bool,
+    source: Card,
+    movement: CardMove,
+}
 
 pub(super) struct TimedAction {
     turn: u32,
@@ -12,6 +20,14 @@ pub(super) struct TimedAction {
 }
 
 impl MatchGame {
+    pub(super) fn schedule_end_card_move(&mut self, cpu: bool, source: Card, movement: CardMove) {
+        self.timed_card_actions.push(TimedCardAction {
+            turn: self.turn,
+            cpu,
+            source,
+            movement,
+        });
+    }
     pub(super) fn schedule_end_action(
         &mut self,
         controller_cpu: bool,
@@ -35,6 +51,7 @@ impl MatchGame {
         if self.ending_turn.is_none() {
             self.ending_turn = Some(cpu);
             unlock_rear_guards(if cpu { &mut self.cpu } else { &mut self.player });
+            self.queue_end_start(cpu);
         }
         self.resume_end_phase();
     }
@@ -52,6 +69,32 @@ impl MatchGame {
             // Turn-player timed actions precede non-turn-player actions. Choices
             // within one player's simultaneous triggers still use queue order.
             let cpu = self.ending_turn.unwrap();
+            let own_unit = self
+                .timed_actions
+                .iter()
+                .any(|a| a.turn == self.turn && a.controller_cpu == cpu);
+            let own_card = self
+                .timed_card_actions
+                .iter()
+                .position(|a| a.turn == self.turn && a.cpu == cpu);
+            let card_index = if own_unit {
+                None
+            } else {
+                own_card.or_else(|| {
+                    self.timed_card_actions
+                        .iter()
+                        .position(|a| a.turn == self.turn)
+                })
+            };
+            if let Some(i) = card_index {
+                let action = self.timed_card_actions.remove(i);
+                self.begin_timed_card_move(action.cpu, action.source, action.movement);
+                if self.winner.is_some() || self.pending_ability.is_some() {
+                    self.resolving_end = false;
+                    return;
+                }
+                continue;
+            }
             let next = self
                 .timed_actions
                 .iter()
@@ -80,7 +123,7 @@ impl MatchGame {
                         id,
                         Zone::Rear(i),
                         Zone::Drop,
-                        MoveReason::Effect,
+                        MoveReason::EffectBy(action.controller_cpu),
                     )
                     .expect("timed retirement");
                 }
@@ -102,6 +145,7 @@ impl MatchGame {
         }
         self.resolving_end = false;
         let cpu = self.ending_turn.take().unwrap();
+        self.used_card_abilities.clear();
         clear_turn_bonuses(&mut self.player);
         clear_turn_bonuses(&mut self.cpu);
         if cpu {
@@ -112,6 +156,9 @@ impl MatchGame {
             self.phase = Phase::Cpu;
             self.cpu_attack_index = 0;
             self.cpu_stage = TurnStage::Stand;
+            self.battle_count = 0;
+            self.cpu_main_calls_done = 0;
+            self.cpu_main_acts_done = false;
             self.message = format!("{} begins the Stand phase.", self.cpu.name);
         }
     }
