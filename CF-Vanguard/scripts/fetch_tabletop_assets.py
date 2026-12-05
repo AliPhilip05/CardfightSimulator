@@ -140,6 +140,18 @@ ASSETS = [
         "png",
     ),
     (
+        "fighters/rekka-standing.png",
+        "https://anime.cf-vanguard.com/vg2018-if/wordpress/wp-content/uploads/char-stand-b17.png",
+        "https://anime.cf-vanguard.com/vg2018-if/characters/rekka-tatsunagi-hs/",
+        "png",
+    ),
+    (
+        "fighters/rekka-icon.png",
+        "https://anime.cf-vanguard.com/vg2018-if/wordpress/wp-content/uploads/char-icon-b17.png",
+        "https://anime.cf-vanguard.com/vg2018-if/characters/rekka-tatsunagi-hs/",
+        "png",
+    ),
+    (
         "fighters/takuto-standing.png",
         "https://anime.cf-vanguard.com/vg2018-if/wordpress/wp-content/uploads/char-stand-b16.png",
         "https://anime.cf-vanguard.com/vg2018-if/characters/takuto-tatsunagi-hs/",

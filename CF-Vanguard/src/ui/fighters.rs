@@ -53,6 +53,10 @@ impl FighterArt {
                     "takuto",
                     embedded_texture(include_bytes!("../../assets/fighters/takuto-standing.png")),
                 ),
+                (
+                    "rekka",
+                    embedded_texture(include_bytes!("../../assets/fighters/rekka-standing.png")),
+                ),
             ],
             portraits: vec![
                 (
@@ -94,6 +98,10 @@ impl FighterArt {
                 (
                     "takuto",
                     embedded_texture(include_bytes!("../../assets/fighters/takuto-icon.png")),
+                ),
+                (
+                    "rekka",
+                    embedded_texture(include_bytes!("../../assets/fighters/rekka-icon.png")),
                 ),
             ],
         }

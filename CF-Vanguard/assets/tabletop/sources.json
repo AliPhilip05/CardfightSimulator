@@ -352,6 +352,38 @@
     "processing": "png"
   },
   {
+    "file": "fighters/rekka-standing.png",
+    "source_url": "https://anime.cf-vanguard.com/vg2018-if/wordpress/wp-content/uploads/char-stand-b17.png",
+    "source_page": "https://anime.cf-vanguard.com/vg2018-if/characters/rekka-tatsunagi-hs/",
+    "download_sha256": "0e2d425789374d79aa1e6b044d092079a73f7208a7197540fd8f4041cf431ccc",
+    "png_sha256": "0e2d425789374d79aa1e6b044d092079a73f7208a7197540fd8f4041cf431ccc",
+    "size": [
+      544,
+      624
+    ],
+    "alpha_range": [
+      0,
+      255
+    ],
+    "processing": "png"
+  },
+  {
+    "file": "fighters/rekka-icon.png",
+    "source_url": "https://anime.cf-vanguard.com/vg2018-if/wordpress/wp-content/uploads/char-icon-b17.png",
+    "source_page": "https://anime.cf-vanguard.com/vg2018-if/characters/rekka-tatsunagi-hs/",
+    "download_sha256": "8a552a8433e6add20d61506bd565624fc111b1bfbd54de1f0b8d7db99bdf24a4",
+    "png_sha256": "8a552a8433e6add20d61506bd565624fc111b1bfbd54de1f0b8d7db99bdf24a4",
+    "size": [
+      144,
+      144
+    ],
+    "alpha_range": [
+      0,
+      255
+    ],
+    "processing": "png"
+  },
+  {
     "file": "fighters/takuto-standing.png",
     "source_url": "https://anime.cf-vanguard.com/vg2018-if/wordpress/wp-content/uploads/char-stand-b16.png",
     "source_page": "https://anime.cf-vanguard.com/vg2018-if/characters/takuto-tatsunagi-hs/",

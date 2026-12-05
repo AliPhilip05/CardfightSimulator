@@ -1,21 +1,21 @@
 # Cardfight Simulator promo
 
-The one-minute demo stages a Link Joker-era matchup between Rekka Tatsunagi’s Angel Feather deck and Kamui Katsuragi’s Nova Grapplers.
+The 56-second demo stages a Link Joker-era matchup between Rekka Tatsunagi’s Angel Feather deck and Kamui Katsuragi’s Nova Grapplers.
 
 | Time | Sequence |
 | --- | --- |
-| 0:00–0:08 | The simulator’s “Stand up, Vanguard!” animation, fast rides, an early attack, and a jump to four differently named damage cards per fighter |
-| 0:08–0:26 | Rekka’s original anime ride through Ramiel’s reveal |
-| 0:26–0:33 | Ramiel’s in-game Break Ride, two-card lock, Limit Break, and vanguard attack |
-| 0:33–0:47 | Kamui’s original anime ride through Ethics Buster Extreme’s reveal |
-| 0:47–0:58 | Ethics Buster’s in-game Break Ride, drive check, Limit Break and boosted follow-up |
-| 0:58–1:00 | Cardfight Simulator end card |
+| 0:00–0:04 | Rekka starts at grade 3 with four damage, stands her units, and draws Cleanup Celestial, Ramiel “Яeverse” |
+| 0:04–0:22 | Rekka’s original anime ride through Ramiel’s reveal |
+| 0:22–0:29 | Ramiel’s in-game Break Ride, two-card lock, Limit Break, and vanguard attack |
+| 0:29–0:43 | Kamui’s original anime ride through Ethics Buster Extreme’s reveal |
+| 0:43–0:53 | Ethics Buster’s in-game Break Ride, drive check, Limit Break and boosted follow-up |
+| 0:53–0:56 | Cardfight Simulator end card |
 
 ## Gameplay and sources
 
-The fight shots come from `cargo run`. The debug recorder stages match checkpoints and calls the native game engine to ride, pay the lock cost, attack, resolve the drive check, and stand the booster. The game draws each shot with its own battlefield, HUD, and card animations. Cutaways make skips between turns and gameplay checkpoints. Kamui is on the player side for his showcase.
+The fight shots come from `cargo run`. The debug recorder stages match checkpoints and calls the native game engine to stand, draw, ride, pay the lock cost, attack, resolve the drive check, and stand the booster. The game draws each shot with its own battlefield, HUD, and card animations. Cutaways make skips between turns and gameplay checkpoints. Kamui is on the player side for his showcase.
 
-The two moving excerpts come from Bushiroad’s English *Link Joker* episode 145 and play at their original speed with the episode dialogue. The opening call is the simulator’s on-screen animation over the instrumental score. [Official episode upload](https://www.youtube.com/watch?v=mHzBTw5xGwQ)
+The two moving excerpts come from Bushiroad’s English *Link Joker* episode 145 and play at their original speed with the episode dialogue. Rekka’s in-game portrait and cut-in use Bushiroad’s transparent anime character art. The gameplay plays over an instrumental score. [Rekka character art](https://anime.cf-vanguard.com/vg2018-if/characters/rekka-tatsunagi-hs/) [Official episode upload](https://www.youtube.com/watch?v=mHzBTw5xGwQ)
 
 - *Dear Days 2* informed the pacing between field shots and full-size card reveals. [Official game site](https://vgdd2.cf-vanguard.com/en/), [Vintage Fight promotional video](https://www.youtube.com/watch?v=n25UsxoP_h4)
 - *Ride to Victory!!* uses quick character cut-ins, attack effects, and trigger animations. Its main card pool goes through BT09. This matchup features later BT10–BT13 cards. [FuRyu system overview](https://www.cs.furyu.jp/vanguard-rtv/system/index.html)

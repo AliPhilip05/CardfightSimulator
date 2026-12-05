@@ -1,6 +1,7 @@
 """Edit the native cargo-run recording and two original-dub ride clips into a promo."""
 import argparse
 import json
+import math
 from pathlib import Path
 import subprocess
 import tempfile
@@ -15,13 +16,14 @@ WIDTH, HEIGHT, FPS = 1280, 720, 30
 
 # Anime excerpts play at their original speed. Gameplay cuts use native scene markers.
 EDIT = (
-    "stand-up", "ride-one", "ride-two", "early-attack", "ride-three", "four-damage",
+    "rekka-opening",
     "rekka-clip", "ramiel-break-ride", "ramiel-limit-break", "ramiel-attack",
     "kamui-clip", "ethics-break-ride", "ethics-attack", "ethics-drive",
     "ethics-limit-break", "ethics-follow-up", "end",
 )
 CLIP_FRAMES = {"rekka-clip": 550, "kamui-clip": 440}
-END_FRAMES = 1800
+DURATION = 56
+END_FRAMES = DURATION * FPS
 
 
 def end_card(path):
@@ -46,7 +48,7 @@ def end_card(path):
 
 def score(path, timeline):
     rate = 48000
-    mix = np.zeros(rate * 60)
+    mix = np.zeros(rate * DURATION)
     rng = np.random.default_rng(541)
 
     def add(at, samples):
@@ -55,7 +57,7 @@ def score(path, timeline):
         if count > 0:
             mix[start:start + count] += samples[:count]
 
-    for beat in range(136):
+    for beat in range(math.ceil(DURATION / .44)):
         at = beat * .44
         t = np.arange(int(rate * .34)) / rate
         kick = np.sin(2*np.pi*(53*t + 2.1*(1-np.exp(-45*t)))) * np.exp(-13*t)
@@ -73,7 +75,7 @@ def score(path, timeline):
         if name in CLIP_FRAMES:
             first, stop = (round(frame * rate / FPS) for frame in (start, start + length))
             mix[first:stop] *= .10
-        elif name != "stand-up":
+        elif name != "rekka-opening":
             t = np.arange(int(rate * .35)) / rate
             hit = np.sin(2*np.pi*(43*t + 4*(1-np.exp(-18*t)))) * np.exp(-11*t)
             add(start / FPS, .24*hit + .05*rng.normal(0, 1, len(t))*np.exp(-15*t))
@@ -98,7 +100,7 @@ def build_timeline(markers):
     for name in EDIT:
         length = END_FRAMES - cursor if name == "end" else lengths[name]
         if length <= 0:
-            raise ValueError(f"No room for {name} in the 60-second edit")
+            raise ValueError(f"No room for {name} in the {DURATION}-second edit")
         timeline.append((name, cursor, length))
         cursor += length
     return timeline, starts

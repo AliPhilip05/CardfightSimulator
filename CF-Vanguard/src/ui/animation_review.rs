@@ -219,7 +219,12 @@ pub(super) async fn record(app: &mut App) -> bool {
                 animation.observe(&g, 0.0, true);
             }
         }
+        let opening = scene == "rekka-opening";
+        let mut phase_banner = phase_transition::PhaseTransition::default();
         let mut names = visible_card_names(&g);
+        if opening {
+            names.push(g.player.deck.last().unwrap().name.into());
+        }
         names.extend(animation.card_names());
         if let Some(name) = effect.card_name(0.0) {
             names.push(name.into());
@@ -231,6 +236,12 @@ pub(super) async fn record(app: &mut App) -> bool {
         markers.push(serde_json::json!({"scene":scene,"first_frame":frame,"seconds":seconds}));
         for i in 0..(seconds * 30.0) as u32 {
             let now = i as f64 / 30.0;
+            if opening {
+                if i == 45 || i == 99 {
+                    promo::advance_opening(&mut g);
+                }
+                phase_banner.observe(&g, now);
+            }
             clear_background(BLACK);
             let layout = MatchLayout::new(screen_width(), screen_height());
             let field = BattlefieldLayout::new(layout.board);
@@ -250,7 +261,8 @@ pub(super) async fn record(app: &mut App) -> bool {
                 },
                 guardians,
                 board::BattlefieldAnimation {
-                    stand: None,
+                    stand: (opening && g.phase == Phase::Stand)
+                        .then_some((false, ((now - 0.80) / 0.65).clamp(0.0, 1.0) as f32)),
                     trigger_progress: 0.0,
                 },
             );
@@ -260,14 +272,22 @@ pub(super) async fn record(app: &mut App) -> bool {
                 app.fighters.portrait(&g.player.name),
                 app.fighters.portrait(&g.cpu.name),
             );
-            draw_player_hand(
-                &g,
-                &HandLayout::new(layout.hand, g.player.hand.len(), 0),
-                None,
-                app.card_art.textures(),
-            );
-            if scene == "stand-up" {
-                match_setup::draw_stand_up(i as f32 / (seconds * 30.0));
+            let hand = HandLayout::new(layout.hand, g.player.hand.len(), 0);
+            let drawn_card = (opening && g.phase == Phase::Ride).then(|| g.player.hand.len() - 1);
+            draw_player_hand(&g, &hand, drawn_card, app.card_art.textures());
+            if opening {
+                draw_phase_track(&g, layout.phases);
+                if g.phase == Phase::Draw {
+                    match_setup::draw_draw_animation(
+                        &app.tabletop_art,
+                        &g,
+                        &field,
+                        &hand,
+                        app.card_art.textures(),
+                        ((now - 2.35) / 0.95).clamp(0.0, 1.0) as f32,
+                    );
+                }
+                phase_banner.draw(now);
             } else if scene.ends_with("trigger") || scene == "ethics-drive" {
                 check.draw(
                     &g,

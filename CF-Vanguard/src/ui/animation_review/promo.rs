@@ -2,12 +2,7 @@
 use super::*;
 
 pub(super) const SCENES: &[(&str, f32)] = &[
-    ("stand-up", 1.8),
-    ("ride-one", 1.2),
-    ("ride-two", 1.2),
-    ("early-attack", 1.2),
-    ("ride-three", 1.5),
-    ("four-damage", 1.25),
+    ("rekka-opening", 4.1),
     ("ramiel-break-ride", 2.2),
     ("ramiel-limit-break", 2.4),
     ("ramiel-attack", 1.65),
@@ -54,84 +49,55 @@ fn fighter(app: &App, name: &str, deck_card: &str, vanguard: &str) -> Player {
 
 pub(super) fn fixture(app: &App, scene: &str) -> MatchGame {
     let nova = scene.starts_with("ethics-");
-    let grade = match scene {
-        "stand-up" | "ride-one" => 0,
-        "ride-two" => 1,
-        "early-attack" | "ride-three" => 2,
-        _ => 3,
-    };
     let mut game =
         MatchGame::with_player_deck(CHAPTERS[0], (0..50).map(|_| card(app, ANGELS[0])).collect());
-    let attack_grade = if nova { 4 } else { grade };
     let rekka = fighter(
         app,
         "Rekka Tatsunagi",
         "Wild Shot Celestial, Raguel",
-        ANGELS[attack_grade],
+        ANGELS[if nova { 4 } else { 3 }],
     );
     let kamui = fighter(
         app,
         "Kamui Katsuragi",
         "Beast Deity, Desert Gator",
-        BEASTS[grade],
+        BEASTS[3],
     );
     (game.player, game.cpu) = if nova { (kamui, rekka) } else { (rekka, kamui) };
-    game.phase = Phase::Call;
-    game.turn = if grade < 3 { 3 } else { 7 };
+    game.turn = 7;
 
-    if scene == "stand-up" {
-        game.phase = Phase::Setup;
-        game.setup_stage = SetupStage::HandsReady;
-        assert!(game.confirm_opening_hands());
-    }
-    if grade == 3 && scene != "ride-three" {
-        let (player_damage, cpu_damage) = if nova {
-            (BEAST_DAMAGE, ANGEL_DAMAGE)
-        } else {
-            (ANGEL_DAMAGE, BEAST_DAMAGE)
-        };
-        for (owner, names) in [
-            (&mut game.player, player_damage),
-            (&mut game.cpu, cpu_damage),
-        ] {
-            owner.damage = names
-                .into_iter()
-                .map(|name| DamageCard {
-                    card: card(app, name),
-                    face_up: true,
-                })
-                .collect();
-        }
-        let (cards, foe_cards) = if nova {
-            (BEASTS, ANGELS)
-        } else {
-            (ANGELS, BEASTS)
-        };
-        for (slot, name) in [(0, cards[1]), (1, cards[2]), (3, cards[2]), (4, cards[1])] {
-            game.player.rear[slot] = Some(Unit::new(card(app, name)));
-        }
-        game.cpu.rear[3] = Some(Unit::new(card(app, foe_cards[2])));
-        game.player.hand = vec![
-            card(app, cards[4]),
-            card(app, cards[1]),
-            card(app, cards[2]),
-        ];
-    }
-
-    let ride = match scene {
-        "ride-one" => Some(ANGELS[1]),
-        "ride-two" => Some(ANGELS[2]),
-        "ride-three" => Some(ANGELS[3]),
-        "ramiel-break-ride" => Some(ANGELS[4]),
-        "ethics-break-ride" => Some(BEASTS[4]),
-        _ => None,
+    let (player_damage, cpu_damage, cards, foe_cards) = if nova {
+        (BEAST_DAMAGE, ANGEL_DAMAGE, BEASTS, ANGELS)
+    } else {
+        (ANGEL_DAMAGE, BEAST_DAMAGE, ANGELS, BEASTS)
     };
-    if let Some(name) = ride {
-        game.player.hand = vec![
-            card(app, name),
-            card(app, if nova { BEASTS[1] } else { ANGELS[1] }),
-        ];
+    for (owner, names) in [
+        (&mut game.player, player_damage),
+        (&mut game.cpu, cpu_damage),
+    ] {
+        owner.damage = names
+            .into_iter()
+            .map(|name| DamageCard {
+                card: card(app, name),
+                face_up: true,
+            })
+            .collect();
+    }
+    for (slot, name) in [(0, cards[1]), (1, cards[2]), (3, cards[2]), (4, cards[1])] {
+        let mut unit = Unit::new(card(app, name));
+        unit.rested = !nova;
+        game.player.rear[slot] = Some(unit);
+    }
+    game.cpu.rear[3] = Some(Unit::new(card(app, foe_cards[2])));
+    game.player.hand = vec![card(app, cards[1]), card(app, cards[2])];
+
+    if nova {
         game.phase = Phase::Ride;
+        game.player.hand.push(card(app, BEASTS[4]));
+    } else {
+        game.phase = Phase::Stand;
+        game.player.vanguard.as_mut().unwrap().rested = true;
+        game.player.deck.push(card(app, ANGELS[4]));
     }
     game
 }
@@ -162,9 +128,29 @@ fn settle(game: &mut MatchGame) {
     panic!("promo ability did not settle");
 }
 
+pub(super) fn advance_opening(game: &mut MatchGame) {
+    let phase = game.phase;
+    game.advance_player_turn();
+    match phase {
+        Phase::Stand => {
+            assert_eq!(game.phase, Phase::Draw);
+            assert!(!game.player.vanguard.as_ref().unwrap().rested);
+        }
+        Phase::Draw => {
+            assert_eq!(game.phase, Phase::Ride);
+            assert_eq!(game.player.hand.last().unwrap().name, ANGELS[4]);
+        }
+        _ => unreachable!("opening only advances Stand and Draw"),
+    }
+}
+
 fn ride(game: &mut MatchGame) {
-    let expected = game.player.hand[0].name;
-    game.ride(0);
+    while matches!(game.phase, Phase::Stand | Phase::Draw) {
+        advance_opening(game);
+    }
+    let index = game.player.hand.len() - 1;
+    let expected = game.player.hand[index].name;
+    game.ride(index);
     assert_eq!(game.player.vanguard.as_ref().unwrap().card.name, expected);
     settle(game);
 }
@@ -189,7 +175,7 @@ pub(super) fn stage(
     effect: &mut effect_animation::EffectAnimation,
     check: &mut CheckAnimation,
 ) {
-    if scene.starts_with("ride-") || scene.ends_with("break-ride") {
+    if scene.ends_with("break-ride") {
         ride(game);
         animation.observe(game, 0.0, true);
         return;
@@ -202,7 +188,6 @@ pub(super) fn stage(
         return;
     }
     if scene.starts_with("ramiel-") || scene.starts_with("ethics-") {
-        game.phase = Phase::Ride;
         ride(game);
         game.ability_activations.clear();
         if scene.starts_with("ramiel-") {
