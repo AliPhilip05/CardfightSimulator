@@ -1,25 +1,32 @@
-//! Deterministic match checkpoints for the promo, recorded through the native game.
+//! Record the promo’s two turns in order from one native match state.
 use super::*;
 
 pub(super) const SCENES: &[(&str, f32)] = &[
     ("rekka-opening", 4.1),
-    ("ramiel-break-ride", 2.2),
-    ("ramiel-limit-break", 2.4),
-    ("ramiel-attack", 1.65),
-    ("ethics-break-ride", 2.2),
-    ("ethics-attack", 1.65),
-    ("ethics-drive", 2.65),
-    ("ethics-limit-break", 2.1),
-    ("ethics-follow-up", 1.65),
+    ("ramiel-break-ride", 2.0),
+    ("ramiel-limit-break", 2.0),
+    ("rekka-rear-attack", 0.9),
+    ("rekka-rear-hit", 0.9),
+    ("ramiel-attack", 1.15),
+    ("rekka-drive-one", 1.6),
+    ("rekka-drive-two", 1.6),
+    ("kamui-damage", 1.75),
+    ("kamui-opening", 3.5),
+    ("ethics-break-ride", 2.0),
+    ("kamui-rear-attack", 0.95),
+    ("rekka-guard", 0.85),
+    ("ethics-attack", 1.2),
+    ("ethics-drive", 1.6),
+    ("ethics-limit-break", 1.7),
+    ("ethics-drive-two", 1.6),
+    ("ethics-follow-up", 1.0),
+    ("kamui-end", 1.4),
 ];
 
-const ANGELS: [&str; 5] = [
-    "First Aid Celestial, Peniel",
-    "Order Celestial, Yeqon",
-    "Essence Celestial, Becca",
-    "Prophecy Celestial, Ramiel",
-    "Cleanup Celestial, Ramiel \"Яeverse\"",
-];
+const RAMIEL: &str = "Prophecy Celestial, Ramiel";
+const REVERSE: &str = "Cleanup Celestial, Ramiel \"Яeverse\"";
+const ETHICS: &str = "Beast Deity, Ethics Buster";
+const EXTREME: &str = "Strongest Beast Deity, Ethics Buster Extreme";
 const ANGEL_DAMAGE: [&str; 4] = [
     "Candle Celestial, Sariel",
     "Encourage Celestial, Tamiel",
@@ -33,47 +40,30 @@ const BEAST_DAMAGE: [&str; 4] = [
     "Beast Deity, Bright Cobra",
 ];
 
-const BEASTS: [&str; 5] = [
-    "Beast Deity, Riot Horn",
-    "Beast Deity, Max Beat",
-    "Beast Deity, Hatred Chaos",
-    "Beast Deity, Ethics Buster",
-    "Strongest Beast Deity, Ethics Buster Extreme",
-];
-
 fn fighter(app: &App, name: &str, deck_card: &str, vanguard: &str) -> Player {
     let mut player = Player::new(name, (0..24).map(|_| card(app, deck_card)).collect());
     player.vanguard = Some(Unit::new(card(app, vanguard)));
     player
 }
 
-pub(super) fn fixture(app: &App, scene: &str) -> MatchGame {
-    let nova = scene.starts_with("ethics-");
-    let mut game =
-        MatchGame::with_player_deck(CHAPTERS[0], (0..50).map(|_| card(app, ANGELS[0])).collect());
-    let rekka = fighter(
+pub(super) fn fixture(app: &App) -> MatchGame {
+    let mut game = MatchGame::with_player_deck(
+        CHAPTERS[0],
+        (0..50)
+            .map(|_| card(app, "First Aid Celestial, Peniel"))
+            .collect(),
+    );
+    game.player = fighter(
         app,
         "Rekka Tatsunagi",
         "Wild Shot Celestial, Raguel",
-        ANGELS[if nova { 4 } else { 3 }],
+        RAMIEL,
     );
-    let kamui = fighter(
-        app,
-        "Kamui Katsuragi",
-        "Beast Deity, Desert Gator",
-        BEASTS[3],
-    );
-    (game.player, game.cpu) = if nova { (kamui, rekka) } else { (rekka, kamui) };
+    game.cpu = fighter(app, "Kamui Katsuragi", "Beast Deity, Desert Gator", ETHICS);
     game.turn = 7;
-
-    let (player_damage, cpu_damage, cards, foe_cards) = if nova {
-        (BEAST_DAMAGE, ANGEL_DAMAGE, BEASTS, ANGELS)
-    } else {
-        (ANGEL_DAMAGE, BEAST_DAMAGE, ANGELS, BEASTS)
-    };
     for (owner, names) in [
-        (&mut game.player, player_damage),
-        (&mut game.cpu, cpu_damage),
+        (&mut game.player, ANGEL_DAMAGE),
+        (&mut game.cpu, BEAST_DAMAGE),
     ] {
         owner.damage = names
             .into_iter()
@@ -82,23 +72,55 @@ pub(super) fn fixture(app: &App, scene: &str) -> MatchGame {
                 face_up: true,
             })
             .collect();
+        owner.vanguard.as_mut().unwrap().rested = true;
     }
-    for (slot, name) in [(0, cards[1]), (1, cards[2]), (3, cards[2]), (4, cards[1])] {
-        let mut unit = Unit::new(card(app, name));
-        unit.rested = !nova;
-        game.player.rear[slot] = Some(unit);
+    for (slot, name) in [
+        (0, "Order Celestial, Yeqon"),
+        (1, "Essence Celestial, Becca"),
+        (3, "Essence Celestial, Becca"),
+        (4, "Order Celestial, Yeqon"),
+    ] {
+        game.player.rear[slot] = Some(Unit::new(card(app, name)));
     }
-    game.cpu.rear[3] = Some(Unit::new(card(app, foe_cards[2])));
-    game.player.hand = vec![card(app, cards[1]), card(app, cards[2])];
-
-    if nova {
-        game.phase = Phase::Ride;
-        game.player.hand.push(card(app, BEASTS[4]));
-    } else {
-        game.phase = Phase::Stand;
-        game.player.vanguard.as_mut().unwrap().rested = true;
-        game.player.deck.push(card(app, ANGELS[4]));
+    for (slot, name) in [
+        (0, "Beast Deity, Max Beat"),
+        (1, "Beast Deity, Hatred Chaos"),
+        (3, "Beast Deity, Desert Gator"),
+    ] {
+        game.cpu.rear[slot] = Some(Unit::new(card(app, name)));
     }
+    for unit in game
+        .player
+        .rear
+        .iter_mut()
+        .chain(&mut game.cpu.rear)
+        .flatten()
+    {
+        unit.rested = true;
+    }
+    game.player.hand = (0..4)
+        .map(|_| card(app, "Encourage Celestial, Tamiel"))
+        .collect();
+    game.player.deck.extend(
+        [
+            "Booting Celestial, Sandalphon",
+            "Solidify Celestial, Zerachiel",
+            "Wild Shot Celestial, Raguel",
+            REVERSE,
+        ]
+        .map(|name| card(app, name)),
+    );
+    // Read in reverse order: damage check, normal draw, then both drive checks.
+    game.cpu.deck.extend(
+        [
+            "Beast Deity, Riot Horn",
+            "Beast Deity, Desert Gator",
+            EXTREME,
+            "Beast Deity, Damned Leo",
+        ]
+        .map(|name| card(app, name)),
+    );
+    game.phase = Phase::Stand;
     game
 }
 
@@ -130,29 +152,28 @@ fn settle(game: &mut MatchGame) {
 
 pub(super) fn advance_opening(game: &mut MatchGame) {
     let phase = game.phase;
-    game.advance_player_turn();
-    match phase {
-        Phase::Stand => {
-            assert_eq!(game.phase, Phase::Draw);
-            assert!(!game.player.vanguard.as_ref().unwrap().rested);
+    let cpu = phase == Phase::Cpu;
+    let stage = game.stage().unwrap();
+    if cpu {
+        game.advance_cpu_turn();
+    } else {
+        game.advance_player_turn();
+    }
+    let owner = if cpu { &game.cpu } else { &game.player };
+    match stage {
+        TurnStage::Stand => {
+            assert_eq!(game.stage(), Some(TurnStage::Draw));
+            assert!(!owner.vanguard.as_ref().unwrap().rested);
         }
-        Phase::Draw => {
-            assert_eq!(game.phase, Phase::Ride);
-            assert_eq!(game.player.hand.last().unwrap().name, ANGELS[4]);
+        TurnStage::Draw => {
+            assert_eq!(game.stage(), Some(TurnStage::Ride));
+            assert_eq!(
+                owner.hand.last().unwrap().name,
+                if cpu { EXTREME } else { REVERSE }
+            );
         }
         _ => unreachable!("opening only advances Stand and Draw"),
     }
-}
-
-fn ride(game: &mut MatchGame) {
-    while matches!(game.phase, Phase::Stand | Phase::Draw) {
-        advance_opening(game);
-    }
-    let index = game.player.hand.len() - 1;
-    let expected = game.player.hand[index].name;
-    game.ride(index);
-    assert_eq!(game.player.vanguard.as_ref().unwrap().card.name, expected);
-    settle(game);
 }
 
 fn ability(game: &mut MatchGame, animation: &mut effect_animation::EffectAnimation) {
@@ -165,7 +186,56 @@ fn ability(game: &mut MatchGame, animation: &mut effect_animation::EffectAnimati
     }
     settle(game);
     assert_eq!(game.unit_power(false, AttackUnit::Vanguard), 28000);
+    game.ability_activations
+        .retain(|event| event.card.name == REVERSE);
     animation.observe(game, 0.0);
+}
+
+fn advance_battle(game: &mut MatchGame) {
+    game.resolve_pending_attack();
+    settle(game);
+    while game.trigger_decision().is_some() {
+        assert!(game.choose_trigger_unit(AttackUnit::Vanguard));
+    }
+}
+
+fn finish_battle(game: &mut MatchGame) {
+    for _ in 0..30 {
+        if game.pending_attack.is_none() {
+            return;
+        }
+        advance_battle(game);
+    }
+    panic!("promo battle did not finish: {:?}", game.log);
+}
+
+fn reveal(game: &mut MatchGame, check: &mut CheckAnimation, kind: CheckKind) {
+    let previous = game.check_reveal.as_ref().map(|r| r.sequence);
+    for _ in 0..24 {
+        advance_battle(game);
+        if game
+            .check_reveal
+            .as_ref()
+            .is_some_and(|r| r.kind == kind && Some(r.sequence) != previous)
+        {
+            check.observe(game.check_reveal.as_ref(), 0.0);
+            return;
+        }
+    }
+    panic!("missing {kind:?} check: {:?}", game.log);
+}
+
+fn guard(game: &mut MatchGame) {
+    while game
+        .battle_totals()
+        .is_some_and(|(attack, defense, shield)| attack >= defense + shield)
+    {
+        let Some(index) = (0..game.player.hand.len()).find(|&i| game.can_guard(i)) else {
+            break;
+        };
+        assert!(game.call_guardian(index));
+        settle(game);
+    }
 }
 
 pub(super) fn stage(
@@ -175,84 +245,110 @@ pub(super) fn stage(
     effect: &mut effect_animation::EffectAnimation,
     check: &mut CheckAnimation,
 ) {
-    if scene.ends_with("break-ride") {
-        ride(game);
-        animation.observe(game, 0.0, true);
-        return;
-    }
-    if !scene.ends_with("attack")
-        && !scene.ends_with("limit-break")
-        && scene != "ethics-drive"
-        && scene != "ethics-follow-up"
-    {
-        return;
-    }
-    if scene.starts_with("ramiel-") || scene.starts_with("ethics-") {
-        ride(game);
-        game.ability_activations.clear();
-        if scene.starts_with("ramiel-") {
-            ability(game, effect);
-            if scene == "ramiel-limit-break" {
-                return;
+    match scene {
+        "rekka-opening" => {}
+        "ramiel-break-ride" => {
+            let index = game.player.hand.len() - 1;
+            game.ride(index);
+            settle(game);
+            assert_eq!(game.player.vanguard.as_ref().unwrap().card.name, REVERSE);
+        }
+        "ramiel-limit-break" => ability(game, effect),
+        "rekka-rear-attack" => {
+            game.begin_battle();
+            assert!(game.declare_attack(AttackUnit::Rear(1), AttackUnit::Rear(3), false));
+        }
+        "rekka-rear-hit" => {
+            for _ in 0..12 {
+                advance_battle(game);
+                if game
+                    .pending_attack
+                    .as_ref()
+                    .and_then(|attack| attack.outcome())
+                    .is_some()
+                {
+                    break;
+                }
             }
         }
-    }
-    if scene.starts_with("ethics-") {
-        for slot in [0, 1, 3] {
-            game.player.rear[slot].as_mut().unwrap().rested = true;
+        "ramiel-attack" => {
+            finish_battle(game);
+            assert!(game.declare_attack(AttackUnit::Vanguard, AttackUnit::Vanguard, false));
         }
-    }
-    animation.observe(game, -4.0, true);
-    game.begin_battle();
-    assert!(game.declare_attack(AttackUnit::Vanguard, AttackUnit::Vanguard, false));
-    settle(game);
-    if scene.starts_with("ethics-") {
-        assert!(!game.player.rear[1].as_ref().unwrap().rested);
-        assert!(!game.player.rear[3].as_ref().unwrap().rested);
-    }
-    if !scene.starts_with("ethics-") || scene == "ethics-attack" {
-        animation.observe(game, 0.0, true);
-        return;
-    }
-
-    game.ability_activations.clear();
-    for _ in 0..15 {
-        game.resolve_pending_attack();
-        if game.check_reveal.is_some() {
-            break;
+        "rekka-drive-one" | "rekka-drive-two" => reveal(game, check, CheckKind::Drive),
+        "kamui-damage" => reveal(game, check, CheckKind::Damage),
+        "kamui-opening" => {
+            finish_battle(game);
+            assert_eq!(game.cpu.damage.len(), 5);
+            game.end_turn();
+            settle(game);
+            assert_eq!(game.phase, Phase::Cpu);
+            assert_eq!(game.stage(), Some(TurnStage::Stand));
+            assert!(game.player.rear.iter().flatten().all(|unit| !unit.locked));
         }
-    }
-    assert!(game.check_reveal.is_some());
-    if scene == "ethics-drive" {
-        check.observe(game.check_reveal.as_ref(), 0.0);
-        return;
-    }
-    game.resolve_pending_attack();
-    let booster = AbilityTarget {
-        cpu: false,
-        unit: AttackUnit::Rear(0),
-    };
-    assert!(
-        game.choose_ability_target(booster),
-        "drive targets: {:?}",
-        game.ability_targets()
-    );
-    settle(game);
-    assert!(!game.player.rear[0].as_ref().unwrap().rested);
-    if scene == "ethics-limit-break" {
-        effect.observe(game, 0.0);
-        return;
-    }
-    for _ in 0..24 {
-        game.resolve_pending_attack();
-        settle(game);
-        if game.pending_attack.is_none() {
-            break;
+        "ethics-break-ride" => {
+            game.advance_cpu_turn();
+            settle(game);
+            assert_eq!(game.cpu.vanguard.as_ref().unwrap().card.name, EXTREME);
+            assert_eq!(game.unit_power(true, AttackUnit::Vanguard), 23000);
         }
+        "kamui-rear-attack" => {
+            game.advance_cpu_turn(); // Main phase.
+            game.advance_cpu_turn();
+            settle(game);
+            assert_eq!(
+                game.pending_attack.as_ref().unwrap().attacker,
+                AttackUnit::Rear(1)
+            );
+        }
+        "rekka-guard" => guard(game),
+        "ethics-attack" => {
+            finish_battle(game);
+            game.advance_cpu_turn();
+            settle(game);
+            assert_eq!(
+                game.pending_attack.as_ref().unwrap().attacker,
+                AttackUnit::Vanguard
+            );
+            assert!(!game.cpu.rear[1].as_ref().unwrap().rested);
+            guard(game);
+        }
+        "ethics-drive" => {
+            game.ability_activations.clear();
+            reveal(game, check, CheckKind::Drive);
+        }
+        "ethics-limit-break" => {
+            advance_battle(game);
+            assert!(game
+                .ability_activations
+                .iter()
+                .any(|activation| activation.limit_break));
+            assert!(!game.cpu.rear[0].as_ref().unwrap().rested);
+            effect.observe(game, 0.0);
+        }
+        "ethics-drive-two" => reveal(game, check, CheckKind::Drive),
+        "ethics-follow-up" => {
+            finish_battle(game);
+            game.advance_cpu_turn();
+            settle(game);
+            assert_eq!(
+                game.pending_attack.as_ref().unwrap().attacker,
+                AttackUnit::Rear(1)
+            );
+        }
+        "kamui-end" => {
+            guard(game);
+            finish_battle(game);
+            for _ in 0..5 {
+                if game.phase != Phase::Cpu {
+                    break;
+                }
+                game.advance_cpu_turn();
+                settle(game);
+            }
+            assert_eq!(game.phase, Phase::Stand);
+        }
+        _ => unreachable!("unknown capture scene {scene}"),
     }
-    animation.observe(game, -2.0, true);
-    let front = AttackUnit::Rear(1);
-    assert!(game.declare_attack(front, AttackUnit::Vanguard, true));
-    settle(game);
     animation.observe(game, 0.0, true);
 }

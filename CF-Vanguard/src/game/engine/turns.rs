@@ -131,13 +131,9 @@ impl MatchGame {
             }
         }
 
-        // Granted on-hit re-stands may create another attack after the normal order.
+        // A skill can stand an attacker after its regular slot in the attack order.
         for attacker in AttackUnit::CPU_ATTACK_ORDER {
-            if attacker
-                .unit(&self.cpu)
-                .is_some_and(|u| u.restand_on_rear_hit && !u.rested && !u.locked)
-                && self.declare_cpu_attack(attacker)
-            {
+            if self.declare_cpu_attack(attacker) {
                 return;
             }
         }

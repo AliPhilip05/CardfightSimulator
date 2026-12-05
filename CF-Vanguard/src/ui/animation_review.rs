@@ -4,7 +4,7 @@ mod promo;
 use super::*;
 use crate::game::card::{DamageCard, Player, Unit};
 use crate::game::deck::card_from_record;
-use crate::game::engine::{CheckKind, MoveReason, Zone};
+use crate::game::engine::{CheckKind, MoveReason, TurnStage, Zone};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -104,10 +104,11 @@ pub(super) async fn record(app: &mut App) -> bool {
     let mut frame = 0;
     let mut markers = Vec::new();
     let scenes = if promo { promo::SCENES } else { &review_scenes };
+    let mut promo_match = promo.then(|| promo::fixture(app));
     for &(scene, seconds) in scenes {
         eprintln!("Recording {scene}");
         let mut g = if promo {
-            promo::fixture(app, scene)
+            promo_match.take().unwrap()
         } else {
             fixture(app)
         };
@@ -115,7 +116,10 @@ pub(super) async fn record(app: &mut App) -> bool {
         let mut effect = effect_animation::EffectAnimation::default();
         let mut check = CheckAnimation::default();
         if promo {
-            animation.observe(&g, 0.0, true);
+            // Establish the current battle without replaying its earlier attack or impact.
+            for time in [-6.0, -4.0, -2.0] {
+                animation.observe(&g, time, true);
+            }
             promo::stage(scene, &mut g, &mut animation, &mut effect, &mut check);
         } else {
             if scene == "break-ride" {
@@ -219,11 +223,15 @@ pub(super) async fn record(app: &mut App) -> bool {
                 animation.observe(&g, 0.0, true);
             }
         }
-        let opening = scene == "rekka-opening";
+        let opening = scene.ends_with("-opening");
+        let cpu_opening = scene == "kamui-opening";
+        let stand_frame = if cpu_opening { 36 } else { 45 };
+        let draw_frame = if cpu_opening { 84 } else { 99 };
         let mut phase_banner = phase_transition::PhaseTransition::default();
         let mut names = visible_card_names(&g);
         if opening {
-            names.push(g.player.deck.last().unwrap().name.into());
+            let owner = if cpu_opening { &g.cpu } else { &g.player };
+            names.push(owner.deck.last().unwrap().name.into());
         }
         names.extend(animation.card_names());
         if let Some(name) = effect.card_name(0.0) {
@@ -237,10 +245,13 @@ pub(super) async fn record(app: &mut App) -> bool {
         for i in 0..(seconds * 30.0) as u32 {
             let now = i as f64 / 30.0;
             if opening {
-                if i == 45 || i == 99 {
+                if i == stand_frame || i == draw_frame {
                     promo::advance_opening(&mut g);
                 }
                 phase_banner.observe(&g, now);
+            }
+            if promo && !effect.active(now) && !check.active(now) {
+                animation.observe(&g, now, true);
             }
             clear_background(BLACK);
             let layout = MatchLayout::new(screen_width(), screen_height());
@@ -261,8 +272,10 @@ pub(super) async fn record(app: &mut App) -> bool {
                 },
                 guardians,
                 board::BattlefieldAnimation {
-                    stand: (opening && g.phase == Phase::Stand)
-                        .then_some((false, ((now - 0.80) / 0.65).clamp(0.0, 1.0) as f32)),
+                    stand: (opening && g.stage() == Some(TurnStage::Stand)).then_some((
+                        cpu_opening,
+                        ((now - 0.70) / (stand_frame as f64 / 30.0 - 0.70)).clamp(0.0, 1.0) as f32,
+                    )),
                     trigger_progress: 0.0,
                 },
             );
@@ -275,20 +288,24 @@ pub(super) async fn record(app: &mut App) -> bool {
             let hand = HandLayout::new(layout.hand, g.player.hand.len(), 0);
             let drawn_card = (opening && g.phase == Phase::Ride).then(|| g.player.hand.len() - 1);
             draw_player_hand(&g, &hand, drawn_card, app.card_art.textures());
-            if opening {
+            if promo {
                 draw_phase_track(&g, layout.phases);
-                if g.phase == Phase::Draw {
+            }
+            if opening {
+                if g.stage() == Some(TurnStage::Draw) {
                     match_setup::draw_draw_animation(
                         &app.tabletop_art,
                         &g,
                         &field,
                         &hand,
                         app.card_art.textures(),
-                        ((now - 2.35) / 0.95).clamp(0.0, 1.0) as f32,
+                        ((i as f32 - stand_frame as f32 - 24.0)
+                            / (draw_frame - stand_frame - 24) as f32)
+                            .clamp(0.0, 1.0),
                     );
                 }
                 phase_banner.draw(now);
-            } else if scene.ends_with("trigger") || scene == "ethics-drive" {
+            } else if scene.ends_with("trigger") || check.active(now) {
                 check.draw(
                     &g,
                     &field,
@@ -343,6 +360,9 @@ pub(super) async fn record(app: &mut App) -> bool {
             }
             frame += 1;
             next_frame().await;
+        }
+        if promo {
+            promo_match = Some(g);
         }
     }
     drop(frames);

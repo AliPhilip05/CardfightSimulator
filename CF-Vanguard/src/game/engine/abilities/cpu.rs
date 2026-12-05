@@ -45,7 +45,13 @@ impl MatchGame {
                         self.choose_card_for(index);
                         continue;
                     }
+                    let pending = self.pending_ability.as_ref().unwrap();
+                    let stands_target = matches!(
+                        pending.ability.effects.get(pending.effect_index),
+                        Some(Effect::ChooseUnits(choice)) if choice.actions.contains(&UnitAction::Stand)
+                    );
                     let Some(target) = self.ability_targets().into_iter().max_by_key(|t| {
+                        let unit = t.unit.unit(self.ability_owner(t.cpu));
                         if matches!(
                             self.pending_ability
                                 .as_ref()
@@ -55,19 +61,17 @@ impl MatchGame {
                                 .get(self.pending_ability.as_ref().unwrap().effect_index),
                             Some(Effect::CallRiddenSelf)
                         ) {
-                            return t
-                                .unit
-                                .unit(self.ability_owner(t.cpu))
-                                .map_or(100_000, |u| -u.power())
-                                + if t.unit == AttackUnit::Rear(2) {
-                                    1000
-                                } else {
-                                    0
-                                };
+                            let center_bonus = if t.unit == AttackUnit::Rear(2) {
+                                1000
+                            } else {
+                                0
+                            };
+                            return (false, unit.map_or(100_000, |u| -u.power()) + center_bonus);
                         }
-                        t.unit
-                            .unit(self.ability_owner(t.cpu))
-                            .map_or(0, Unit::power)
+                        (
+                            stands_target && unit.is_some_and(|u| u.rested),
+                            unit.map_or(0, Unit::power),
+                        )
                     }) else {
                         self.pump_ability();
                         break;
