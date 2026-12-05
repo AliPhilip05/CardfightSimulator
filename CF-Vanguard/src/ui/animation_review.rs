@@ -1,4 +1,6 @@
 //! Opt-in debug capture of the production renderers; never changes shipping startup or saved fights.
+mod promo;
+
 use super::*;
 use crate::game::card::{DamageCard, Player, Unit};
 use crate::game::deck::card_from_record;
@@ -48,6 +50,9 @@ pub(super) async fn record(app: &mut App) -> bool {
     };
     let directory = PathBuf::from(directory);
     std::fs::create_dir_all(&directory).expect("create capture directory");
+    next_frame().await;
+    let screen = get_screen_data();
+    let dimensions = format!("{}x{}", screen.width, screen.height);
     let mut encoder = Command::new("ffmpeg")
         .args([
             "-hide_banner",
@@ -58,7 +63,7 @@ pub(super) async fn record(app: &mut App) -> bool {
             "-pix_fmt",
             "rgba",
             "-s",
-            "1280x800",
+            &dimensions,
             "-r",
             "30",
             "-i",
@@ -82,7 +87,8 @@ pub(super) async fn record(app: &mut App) -> bool {
         .spawn()
         .expect("Install ffmpeg to record the debug animation review");
     let mut frames = encoder.stdin.take().unwrap();
-    let scenes = [
+    let promo = std::env::var_os("VANGUARD_PROMO_CAPTURE").is_some();
+    let review_scenes = [
         ("break-ride", 2.1),
         ("call", 1.0),
         ("attack", 0.9),
@@ -97,109 +103,121 @@ pub(super) async fn record(app: &mut App) -> bool {
     ];
     let mut frame = 0;
     let mut markers = Vec::new();
-    for (scene, seconds) in scenes {
-        let mut g = fixture(app);
+    let scenes = if promo { promo::SCENES } else { &review_scenes };
+    for &(scene, seconds) in scenes {
+        eprintln!("Recording {scene}");
+        let mut g = if promo {
+            promo::fixture(app, scene)
+        } else {
+            fixture(app)
+        };
         let mut animation = battle_animation::BattleAnimation::default();
         let mut effect = effect_animation::EffectAnimation::default();
         let mut check = CheckAnimation::default();
-        if scene == "break-ride" {
-            g.player.vanguard = Some(Unit::new(card(app, "Dauntless Drive Dragon")));
-            g.player.hand = vec![card(app, "Dragonic Overlord the End")];
-            g.phase = Phase::Ride;
-        }
-        if ["attack", "guard", "hit", "damage-trigger"].contains(&scene) {
-            g.player.rear[1] = Some(Unit::new(card(app, "Knight of Silence, Gallatin")));
-            g.player.rear[1].as_mut().unwrap().power_bonus = 5000;
-        }
-        if ["lock", "unlock", "retire"].contains(&scene) {
-            g.cpu.rear[1] = Some(Unit::new(card(app, "Dragon Knight, Nehalem")));
-            g.cpu.rear[1].as_mut().unwrap().locked = scene == "unlock";
-        }
-        if scene == "limit-break" {
-            g.player.vanguard = Some(Unit::new(card(app, "Dragonic Overlord \"The Яe-birth\"")));
-            for i in 0..5 {
-                g.player.rear[i] = Some(Unit::new(card(app, "Dragon Knight, Nehalem")));
+        if promo {
+            animation.observe(&g, 0.0, true);
+            promo::stage(scene, &mut g, &mut animation, &mut effect, &mut check);
+        } else {
+            if scene == "break-ride" {
+                g.player.vanguard = Some(Unit::new(card(app, "Dauntless Drive Dragon")));
+                g.player.hand = vec![card(app, "Dragonic Overlord the End")];
+                g.phase = Phase::Ride;
             }
-        }
-        animation.observe(&g, 0.0, true);
-        match scene {
-            "break-ride" => {
-                g.ride(0);
-                assert_eq!(
-                    g.player.vanguard.as_ref().unwrap().card.name,
-                    "Dragonic Overlord the End"
-                );
+            if ["attack", "guard", "hit", "damage-trigger"].contains(&scene) {
+                g.player.rear[1] = Some(Unit::new(card(app, "Knight of Silence, Gallatin")));
+                g.player.rear[1].as_mut().unwrap().power_bonus = 5000;
             }
-            "call" => {
-                g.call(0, 1);
-                assert!(g.player.rear[1].is_some());
+            if ["lock", "unlock", "retire"].contains(&scene) {
+                g.cpu.rear[1] = Some(Unit::new(card(app, "Dragon Knight, Nehalem")));
+                g.cpu.rear[1].as_mut().unwrap().locked = scene == "unlock";
             }
-            "attack" => {
-                g.begin_battle();
-                assert!(g.declare_attack(AttackUnit::Rear(1), AttackUnit::Vanguard, false));
+            if scene == "limit-break" {
+                g.player.vanguard =
+                    Some(Unit::new(card(app, "Dragonic Overlord \"The Яe-birth\"")));
+                for i in 0..5 {
+                    g.player.rear[i] = Some(Unit::new(card(app, "Dragon Knight, Nehalem")));
+                }
             }
-            "guard" | "hit" | "damage-trigger" => {
-                g.begin_battle();
-                assert!(g.declare_attack(AttackUnit::Rear(1), AttackUnit::Vanguard, false));
-                animation.observe(&g, -2.0, true);
-                animation.observe(&g, -1.0, true);
-                if scene == "guard" {
-                    g.cpu.hand = vec![card(app, "Wyvern Guard, Barri")];
-                    let id = g.cpu.hand[0].instance_id;
-                    g.move_card(true, id, Zone::Hand, Zone::Guardian, MoveReason::Guard)
-                        .expect("review guardian");
-                } else {
+            animation.observe(&g, 0.0, true);
+            match scene {
+                "break-ride" => {
+                    g.ride(0);
+                    assert_eq!(
+                        g.player.vanguard.as_ref().unwrap().card.name,
+                        "Dragonic Overlord the End"
+                    );
+                }
+                "call" => {
+                    g.call(0, 1);
+                    assert!(g.player.rear[1].is_some());
+                }
+                "attack" => {
+                    g.begin_battle();
+                    assert!(g.declare_attack(AttackUnit::Rear(1), AttackUnit::Vanguard, false));
+                }
+                "guard" | "hit" | "damage-trigger" => {
+                    g.begin_battle();
+                    assert!(g.declare_attack(AttackUnit::Rear(1), AttackUnit::Vanguard, false));
+                    animation.observe(&g, -2.0, true);
+                    animation.observe(&g, -1.0, true);
+                    if scene == "guard" {
+                        g.cpu.hand = vec![card(app, "Wyvern Guard, Barri")];
+                        let id = g.cpu.hand[0].instance_id;
+                        g.move_card(true, id, Zone::Hand, Zone::Guardian, MoveReason::Guard)
+                            .expect("review guardian");
+                    } else {
+                        for _ in 0..12 {
+                            g.resolve_pending_attack();
+                            if (scene == "hit"
+                                && g.pending_attack
+                                    .as_ref()
+                                    .is_some_and(|a| a.outcome().is_some()))
+                                || (scene == "damage-trigger"
+                                    && g.check_reveal
+                                        .as_ref()
+                                        .is_some_and(|r| r.kind == CheckKind::Damage))
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+                "lock" => g.cpu.rear[1].as_mut().unwrap().locked = true,
+                "unlock" => g.cpu.rear[1].as_mut().unwrap().locked = false,
+                "retire" => {
+                    let id = g.cpu.rear[1].as_ref().unwrap().card.instance_id;
+                    g.move_card(true, id, Zone::Rear(1), Zone::Drop, MoveReason::Effect)
+                        .unwrap();
+                }
+                "limit-break" => {
+                    assert!(g.activate_ability(AttackUnit::Vanguard, 0));
+                    assert!(g.pay_ability_damage(0));
+                    for i in 0..5 {
+                        assert!(g.choose_ability_target(AbilityTarget {
+                            cpu: false,
+                            unit: AttackUnit::Rear(i)
+                        }));
+                    }
+                    effect.observe(&mut g, 0.0);
+                }
+                "drive-trigger" => {
+                    g.begin_battle();
+                    assert!(g.declare_attack(AttackUnit::Vanguard, AttackUnit::Vanguard, false));
                     for _ in 0..12 {
                         g.resolve_pending_attack();
-                        if (scene == "hit"
-                            && g.pending_attack
-                                .as_ref()
-                                .is_some_and(|a| a.outcome().is_some()))
-                            || (scene == "damage-trigger"
-                                && g.check_reveal
-                                    .as_ref()
-                                    .is_some_and(|r| r.kind == CheckKind::Damage))
-                        {
+                        if g.check_reveal.is_some() {
                             break;
                         }
                     }
                 }
+                _ => {}
             }
-            "lock" => g.cpu.rear[1].as_mut().unwrap().locked = true,
-            "unlock" => g.cpu.rear[1].as_mut().unwrap().locked = false,
-            "retire" => {
-                let id = g.cpu.rear[1].as_ref().unwrap().card.instance_id;
-                g.move_card(true, id, Zone::Rear(1), Zone::Drop, MoveReason::Effect)
-                    .unwrap();
+            if scene.ends_with("trigger") {
+                assert!(g.check_reveal.is_some(), "actual check for {scene}");
+                check.observe(g.check_reveal.as_ref(), 0.0);
+            } else if scene != "limit-break" {
+                animation.observe(&g, 0.0, true);
             }
-            "limit-break" => {
-                assert!(g.activate_ability(AttackUnit::Vanguard, 0));
-                assert!(g.pay_ability_damage(0));
-                for i in 0..5 {
-                    assert!(g.choose_ability_target(AbilityTarget {
-                        cpu: false,
-                        unit: AttackUnit::Rear(i)
-                    }));
-                }
-                effect.observe(&mut g, 0.0);
-            }
-            "drive-trigger" => {
-                g.begin_battle();
-                assert!(g.declare_attack(AttackUnit::Vanguard, AttackUnit::Vanguard, false));
-                for _ in 0..12 {
-                    g.resolve_pending_attack();
-                    if g.check_reveal.is_some() {
-                        break;
-                    }
-                }
-            }
-            _ => {}
-        }
-        if scene.ends_with("trigger") {
-            assert!(g.check_reveal.is_some(), "actual check for {scene}");
-            check.observe(g.check_reveal.as_ref(), 0.0);
-        } else if scene != "limit-break" {
-            animation.observe(&g, 0.0, true);
         }
         let mut names = visible_card_names(&g);
         names.extend(animation.card_names());
@@ -239,8 +257,8 @@ pub(super) async fn record(app: &mut App) -> bool {
             draw_match_hud(
                 &g,
                 &layout,
-                app.fighters.portrait("Aichi"),
-                app.fighters.portrait("Kai"),
+                app.fighters.portrait(&g.player.name),
+                app.fighters.portrait(&g.cpu.name),
             );
             draw_player_hand(
                 &g,
@@ -248,7 +266,9 @@ pub(super) async fn record(app: &mut App) -> bool {
                 None,
                 app.card_art.textures(),
             );
-            if scene.ends_with("trigger") {
+            if scene == "stand-up" {
+                match_setup::draw_stand_up(i as f32 / (seconds * 30.0));
+            } else if scene.ends_with("trigger") || scene == "ethics-drive" {
                 check.draw(
                     &g,
                     &field,
@@ -257,7 +277,7 @@ pub(super) async fn record(app: &mut App) -> bool {
                     app.card_art.textures(),
                     now,
                 );
-            } else if scene == "limit-break" {
+            } else if scene.ends_with("limit-break") {
                 effect.draw(
                     &g,
                     &app.fighters,
@@ -275,15 +295,21 @@ pub(super) async fn record(app: &mut App) -> bool {
                     now,
                 );
             }
-            draw_text(
-                "ANIMATION REVIEW / ACTUAL GAME RENDERER",
-                18.0,
-                screen_height() - 14.0,
-                13.0,
-                WHITE.with_alpha(0.65),
-            );
+            if !promo {
+                draw_text(
+                    "ANIMATION REVIEW / ACTUAL GAME RENDERER",
+                    18.0,
+                    screen_height() - 14.0,
+                    13.0,
+                    WHITE.with_alpha(0.65),
+                );
+            }
             let image = get_screen_data();
-            assert_eq!((image.width, image.height), (1280, 800));
+            assert_eq!(
+                (image.width, image.height),
+                (screen.width, screen.height),
+                "capture window resized while recording"
+            );
             frames.write_all(&image.bytes).expect("write video frame");
             let still_frame = if scene.ends_with("trigger") {
                 40
