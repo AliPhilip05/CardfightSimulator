@@ -25,6 +25,7 @@ impl MatchGame {
         }
     }
     pub(super) fn card_move_choices(&self, cpu: bool, m: &CardMove) -> Vec<usize> {
+        let cpu = cpu ^ m.opponent;
         self.zone_cards(cpu, m.from)
             .iter()
             .enumerate()
@@ -37,107 +38,8 @@ impl MatchGame {
                         || m.filter == TargetFilter::default()
                         || self.ability_owner(cpu).damage[*i].face_up)
             })
-            .filter(|(i, _)| {
-                self.pending_ability.as_ref().is_none_or(|p| {
-                    p.step != AbilityStep::Cost || {
-                        let remaining = &p.ability.costs[p.cost_index + 1..];
-                        if m.from == CardZone::Hand {
-                            let cards = self
-                                .ability_owner(cpu)
-                                .hand
-                                .iter()
-                                .enumerate()
-                                .filter(|(j, _)| j != i)
-                                .map(|(_, c)| c.clone())
-                                .collect::<Vec<_>>();
-                            discard_costs_payable(&cards, remaining)
-                        } else {
-                            self.card_move_costs_payable(cpu, remaining, Some((m.from, *i)))
-                        }
-                    }
-                })
-            })
             .map(|(i, _)| i)
             .collect()
-    }
-    pub(super) fn card_move_costs_payable(
-        &self,
-        cpu: bool,
-        costs: &[Cost],
-        exclude: Option<(CardZone, usize)>,
-    ) -> bool {
-        let empty = TargetFilter::default();
-        for zone in [
-            CardZone::Soul,
-            CardZone::Damage,
-            CardZone::Drop,
-            CardZone::Bind,
-            CardZone::Deck,
-        ] {
-            let filters = costs
-                .iter()
-                .filter_map(|c| match c {
-                    Cost::MoveCard(m) if m.from == zone => Some((&m.filter, m.face_up)),
-                    Cost::SoulBlast if zone == CardZone::Soul => Some((&empty, None)),
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-            let cards = self.zone_cards(cpu, zone);
-            fn assign(
-                g: &MatchGame,
-                cpu: bool,
-                zone: CardZone,
-                exclude: Option<(CardZone, usize)>,
-                cards: &[&Card],
-                filters: &[(&TargetFilter, Option<bool>)],
-                row: usize,
-                assigned: &mut [Option<usize>],
-                seen: &mut [bool],
-            ) -> bool {
-                for (i, c) in cards.iter().enumerate() {
-                    if (zone == CardZone::Damage
-                        && filters[row]
-                            .1
-                            .is_some_and(|up| g.ability_owner(cpu).damage[i].face_up != up))
-                        || seen[i]
-                        || exclude == Some((zone, i))
-                        || !matches_filter(c, filters[row].0)
-                        || (zone == CardZone::Damage
-                            && *filters[row].0 != TargetFilter::default()
-                            && !g.ability_owner(cpu).damage[i].face_up)
-                    {
-                        continue;
-                    }
-                    seen[i] = true;
-                    if assigned[i].is_none_or(|previous| {
-                        assign(
-                            g, cpu, zone, exclude, cards, filters, previous, assigned, seen,
-                        )
-                    }) {
-                        assigned[i] = Some(row);
-                        return true;
-                    }
-                }
-                false
-            }
-            let mut assigned = vec![None; cards.len()];
-            for row in 0..filters.len() {
-                if !assign(
-                    self,
-                    cpu,
-                    zone,
-                    exclude,
-                    &cards,
-                    &filters,
-                    row,
-                    &mut assigned,
-                    &mut vec![false; cards.len()],
-                ) {
-                    return false;
-                }
-            }
-        }
-        true
     }
     pub fn ability_is_top_deck_choice(&self) -> bool {
         self.pending_ability.as_ref().is_some_and(|p| matches!(p.ability.effects.get(p.effect_index),Some(Effect::SearchCall(c)) if c.from==CardZone::Deck && c.top==Some(1) && matches!(c.destination,SearchDestination::DeckTop|SearchDestination::DeckBottom)))
@@ -161,15 +63,20 @@ impl MatchGame {
         }
         if p.step == AbilityStep::Cost {
             match &p.ability.costs[p.cost_index] {
-                Cost::MoveCard(m) => Some(m.from),
+                Cost::MoveCard(m) | Cost::RevealMove(m) => Some(m.from),
                 Cost::SoulBlast => Some(CardZone::Soul),
-                Cost::Discard | Cost::DiscardMatching(_) => Some(CardZone::Hand),
+                Cost::Discard | Cost::DiscardMatching(_) | Cost::RevealHand(_) => {
+                    Some(CardZone::Hand)
+                }
                 _ => None,
             }
         } else if p.step == AbilityStep::Effect {
             match p.ability.effects.get(p.effect_index)? {
                 Effect::MoveCard(m) => Some(m.from),
-                Effect::Discard => Some(CardZone::Hand),
+                Effect::Discard
+                | Effect::RevealCards { .. }
+                | Effect::DiscardCards { .. }
+                | Effect::BindHand { .. } => Some(CardZone::Hand),
                 Effect::SearchDeckHand { .. } => Some(CardZone::Deck),
                 Effect::SearchCall(c) => Some(c.from),
                 Effect::TurnDamage { .. } => Some(CardZone::Damage),
@@ -211,6 +118,14 @@ impl MatchGame {
         Some(card)
     }
     pub fn finish_ability_reveal(&mut self) -> bool {
+        if self.finish_extended_reveal() {
+            self.resolve_cpu_abilities();
+            return true;
+        }
+        if self.finish_selected_search_reveal() {
+            self.resolve_cpu_abilities();
+            return true;
+        }
         let Some(p) = self
             .pending_ability
             .as_ref()
@@ -218,7 +133,52 @@ impl MatchGame {
         else {
             return false;
         };
-        let (cpu, id) = (p.cpu, p.reveal_card.unwrap());
+        let cpu = p.cpu
+            ^ matches!(p.ability.effects.get(p.effect_index),Some(Effect::SearchCall(call)) if call.opponent);
+        let id = p.reveal_card.unwrap();
+        if matches!(
+            p.ability.effects.get(p.effect_index),
+            Some(Effect::RevealCards { .. })
+        ) {
+            self.ability_owner_mut(cpu).last_check = None;
+            let p = self.pending_ability.as_mut().unwrap();
+            p.reveal_card = None;
+            p.step = AbilityStep::Effect;
+            self.pump_ability();
+            self.resolve_cpu_abilities();
+            return true;
+        }
+        if p.ability
+            .costs
+            .get(p.cost_index)
+            .is_some_and(|c| matches!(c, Cost::RevealHand(_) | Cost::RevealMove(_)))
+        {
+            if let Cost::RevealMove(m) = p.ability.costs[p.cost_index].clone() {
+                if self
+                    .move_card(cpu, id, Zone::Hand, m.to.into(), MoveReason::Cost)
+                    .is_err()
+                {
+                    return false;
+                }
+                if m.to == CardZone::Deck {
+                    let deck = &mut self.ability_owner_mut(cpu).deck;
+                    if m.bottom {
+                        let card = deck.pop().unwrap();
+                        deck.insert(0, card);
+                    }
+                    if m.shuffle {
+                        shuffle(deck);
+                    }
+                }
+            }
+            self.ability_owner_mut(cpu).last_check = None;
+            let p = self.pending_ability.as_mut().unwrap();
+            p.reveal_card = None;
+            p.step = AbilityStep::Cost;
+            self.advance_cost();
+            self.resolve_cpu_abilities();
+            return true;
+        }
         if matches!(
             p.ability.effects.get(p.effect_index),
             Some(Effect::SearchCall(_))
@@ -240,6 +200,12 @@ impl MatchGame {
         self.ability_owner_mut(cpu).last_check = None;
         let p = self.pending_ability.as_mut().unwrap();
         p.reveal_card = None;
+        p.result = EffectResult {
+            valid: true,
+            success: true,
+            moved: Some(CardZone::Damage),
+            ..Default::default()
+        };
         p.effect_index += 1;
         p.step = AbilityStep::Effect;
         self.pump_ability();

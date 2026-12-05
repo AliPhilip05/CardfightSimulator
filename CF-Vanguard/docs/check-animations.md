@@ -46,3 +46,7 @@ Card art, character renders, sleeves, and circles are existing collected assets.
 Run `cargo fmt --check`, `cargo test`, and `cargo build`. Tests cover both checking sides, identical Twin Drive cards, reveal timing, separate critical and power recipients, sequential CPU results, automatic Draw, a sixth-damage Heal, and power assignment after unavailable secondary effects.
 
 The native captures above use temporary review-only startup states held at a reveal frame. Those startup overrides live outside the repository; the shipping app reaches the animation through ordinary fights and keeps its normal title/menu startup.
+
+## Battle-scene sequencing
+
+Ride/call/attack/guard/lock and Limit Break scenes now precede subsequent check cut-ins. A drive/damage cut-in starts its own clock only after the earlier scene finishes, rather than expiring underneath it. The checked card's final transfer still clears the Trigger Check Zone through the engine. See [gameplay motion research and native recording](research/gameplay-animation-references.md).

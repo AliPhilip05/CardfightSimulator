@@ -83,7 +83,7 @@ pub(super) fn draw(game: &MatchGame, art: &CardArt, page: &mut usize) -> Option<
             draw_round_panel(rect.x, rect.y, rect.w, rect.h, PANEL, CYAN);
             draw_centered("FACE DOWN", rect.x, rect.center().y, rect.w, 20.0, CREAM);
             draw_centered(
-                &format!("Damage {}", index + 1),
+                &format!("Card {}", index + 1),
                 rect.x,
                 rect.center().y + 28.0,
                 rect.w,

@@ -117,7 +117,7 @@ pub(super) fn draw_trigger_prompt(game: &MatchGame, layout: &MatchLayout) {
     let context = format!("{} · {check}", trigger_name(prompt.trigger));
     let context_size = (11.0 * scale) as u16;
     draw_text(
-        &fit_caption(&context, content_w, context_size),
+        fit_caption(&context, content_w, context_size),
         content_x,
         y + 13.0 * scale,
         context_size as f32,
@@ -129,7 +129,7 @@ pub(super) fn draw_trigger_prompt(game: &MatchGame, layout: &MatchLayout) {
         None => prompt.status.to_owned(),
     };
     draw_text(
-        &fit_caption(&message, content_w, font_size),
+        fit_caption(&message, content_w, font_size),
         content_x,
         y + 32.0 * scale,
         font_size as f32,

@@ -55,3 +55,7 @@ Run `python3 scripts/build_macos_app.py` on macOS for `dist/Cardfight Vanguard.a
 `tabletop/battle-circle.png` is a downloaded 883 × 760 transparent Vanguard magic-circle graphic. The unchanged PNG and checksum are recorded in `tabletop/sources.json`. Runtime colors use its alpha mask. The same texture surrounds attack and defense totals and appears as the guard barrier. [Image source](https://www.clipartmax.com/middle/m2H7H7N4d3d3N4Z5_665kib-900x771-vanguard-circle-cardfight-vanguard-symbol/)
 
 `fonts/BarlowCondensed-Bold.ttf` is Barlow Condensed Bold from [Google Fonts](https://github.com/google/fonts/tree/main/ofl/barlowcondensed). Its SIL Open Font License is bundled as `fonts/BarlowCondensed-OFL.txt`. The battle HUD uses it for attack/defense labels and totals.
+
+## Gameplay motion scenes
+
+Rides, Break Rides, calls, attack/guard impacts, locks/unlocks, retirement and Limit Break scenes reuse the collected official card faces, fighter renders and sourced battle circle. Their motion, rings, streaks, light flashes and English labels are runtime geometry and text. No AI-created bitmap or downloaded video footage is used in these animations. The two new user-supplied video references are archived only as research frames; see [the motion research](../docs/research/gameplay-animation-references.md) for exact segments and provenance.

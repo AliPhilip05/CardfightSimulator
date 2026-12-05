@@ -5,7 +5,7 @@ The [project README](../README.md) covers installation and controls. These docum
 - [Architecture](architecture.md): startup, screen navigation, asset ownership, battle flow, and the conventions that keep drawing and input aligned.
 - [Desktop builds](desktop-builds.md): native Windows/Linux/macOS demo archives, build workflow, installation, resources, and save locations.
 - [Card abilities and costs](card-effects.md): file-driven skills, payment prompts, targeting, Overlord, and full card inspection.
-- [Printed-skill coverage](card-effect-coverage.json): complete catalog audit, recognized skills, and remaining missing mechanics; full automation is not yet complete.
+- [Printed-skill coverage](card-effect-coverage.json): complete catalog audit with zero rejected skills across all exact printings; see the ability guide for verification scope.
 - [Dear Days 2 inspection research](research/dear-days-2-card-inspection.md): publisher references and input/presentation adaptations.
 - [Check animations](check-animations.md): fighter-dependent English drive/damage cut-ins, reveal motion, trigger effects, and timing.
 - [Deck workshop](deck-builder.md): nation/clan/grade browsing, sorting, real clan symbols, named deck creation/saving/deletion, drafts, and required match deck selection.
@@ -47,3 +47,5 @@ These unchanged native captures use temporary review startup states to inspect e
 - [Ability engine rule research](research/ability-engine-rules.md): official rule sections used for selections, grants, timed effects, payments, and phase checkpoints.
 
 [Battle flow and effect animations](battle-flow.md) covers phase callbacks, source-card cut-ins, automatic attack continuation, and guard totals.
+
+- [Gameplay motion research and native recording](research/gameplay-animation-references.md): the two supplied videos, observed animation timings, implementation boundaries and reproducible non-AI gameplay capture.

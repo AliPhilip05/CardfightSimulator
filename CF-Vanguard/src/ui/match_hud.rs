@@ -129,7 +129,7 @@ pub(super) fn draw_match_hud(
     let turn = game.turn;
     let r = layout.header;
     draw_text(
-        &format!(
+        format!(
             "{}  {turn}",
             if game.phase == Phase::Setup {
                 "PREPARING FIGHT"
@@ -187,14 +187,14 @@ fn fighter_bar(
     }
     let width = r.w - 80.0;
     draw_text(
-        &fit_caption(&player.name, width, 17),
+        fit_caption(&player.name, width, 17),
         text_x,
         r.y + 21.0,
         17.0,
         CREAM,
     );
     draw_text(
-        &format!("DAMAGE  {} / 6", player.damage.len()),
+        format!("DAMAGE  {} / 6", player.damage.len()),
         text_x,
         r.y + 40.0,
         15.0,
@@ -203,7 +203,7 @@ fn fighter_bar(
     draw_resource_count(vec2(text_x + 5.0, r.y + 52.0), player.deck.len(), false);
     draw_resource_count(vec2(text_x + 65.0, r.y + 52.0), player.hand.len(), true);
     draw_text(
-        &format!("CB {}", player.face_up_damage()),
+        format!("CB {}", player.face_up_damage()),
         text_x + 116.0,
         r.y + 57.0,
         13.0,
@@ -220,7 +220,7 @@ fn draw_resource_count(origin: Vec2, count: usize, hand: bool) {
         draw_rectangle_lines(x, y - 5.0, 8.0, 11.0, 1.0, CREAM);
     }
     draw_text(
-        &count.to_string(),
+        count.to_string(),
         origin.x + 22.0,
         origin.y + 5.0,
         17.0,
@@ -358,7 +358,6 @@ impl PowerDisplay {
         let blend = 1.0 - (-get_frame_time() * 13.0).exp();
         self.attack += (attack as f32 - self.attack) * blend;
         self.defense += ((defense + shield) as f32 - self.defense) * blend;
-        let source = field.unit_rect(battle.attacker, battle.cpu_attacking);
         let target = field.unit_rect(battle.target, !battle.cpu_attacking);
         let scale = (target.w / 96.0).max(0.35);
         let font = self.font.get_or_insert_with(|| {
@@ -432,56 +431,6 @@ impl PowerDisplay {
         if changed {
             self.outcome = battle.outcome();
             self.outcome_started = now;
-        }
-        if let Some((hit, cancelled)) = self.outcome {
-            let progress = ((now - self.outcome_started) / 0.85).clamp(0.0, 1.0) as f32;
-            let alpha = (1.0 - progress).sqrt();
-            let color = if hit { GOLD } else { CYAN };
-            let impact = target.center();
-            if hit {
-                let point = source.center().lerp(impact, (progress / 0.3).min(1.0));
-                draw_line(
-                    source.center().x,
-                    source.center().y,
-                    point.x,
-                    point.y,
-                    5.0 * scale,
-                    color.with_alpha(alpha),
-                );
-                draw_circle(
-                    point.x,
-                    point.y,
-                    (9.0 + 15.0 * progress) * scale,
-                    color.with_alpha(alpha * 0.7),
-                );
-            } else {
-                let size = (150.0 + 25.0 * progress) * scale;
-                draw_texture_ex(
-                    circle,
-                    impact.x - size * 0.5,
-                    impact.y - size * 0.5,
-                    color.with_alpha(alpha),
-                    DrawTextureParams {
-                        dest_size: Some(vec2(size, size)),
-                        ..Default::default()
-                    },
-                );
-            }
-            let label = if cancelled {
-                "ATTACK ENDED"
-            } else if hit {
-                "HIT!"
-            } else {
-                "BLOCKED"
-            };
-            draw_centered(
-                label,
-                impact.x - 140.0 * scale,
-                impact.y - 75.0 * scale - progress * 12.0 * scale,
-                280.0 * scale,
-                29.0 * scale,
-                color.with_alpha(alpha),
-            );
         }
         changed
     }
@@ -639,7 +588,7 @@ pub(super) fn draw_battle_log(game: &MatchGame, rect: Rect) {
     let rows = ((rect.h - 45.0) / 26.0) as usize;
     for (i, text) in game.log.iter().rev().take(rows).enumerate() {
         draw_text(
-            &fit_caption(text, rect.w - 30.0, 13),
+            fit_caption(text, rect.w - 30.0, 13),
             rect.x + 14.0,
             rect.y + 54.0 + i as f32 * 26.0,
             13.0,

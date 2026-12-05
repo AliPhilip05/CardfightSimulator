@@ -1,0 +1,50 @@
+{
+  "reviewed": "2026-12-02",
+  "references": [
+    {
+      "file": "dear-days-2-ride.jpg",
+      "title": "\u3010PV\u3011Cardfight!! Vanguard Dear Days 2",
+      "url": "https://www.youtube.com/watch?v=vXBV5OxQ7rU",
+      "uploader": "CARDFIGHTVanguard",
+      "timestamp_seconds": 39.5,
+      "processing": "Single unchanged video frame exported to JPEG with ffmpeg; research only, not a runtime texture.",
+      "sha256": "a3faf48bfe5410c0df40ab6b57b0fe011791714aec870c0b7a8b77d4bc4ecc8e"
+    },
+    {
+      "file": "dear-days-2-check.jpg",
+      "title": "\u3010PV\u3011Cardfight!! Vanguard Dear Days 2",
+      "url": "https://www.youtube.com/watch?v=vXBV5OxQ7rU",
+      "uploader": "CARDFIGHTVanguard",
+      "timestamp_seconds": 51.4,
+      "processing": "Single unchanged video frame exported to JPEG with ffmpeg; research only, not a runtime texture.",
+      "sha256": "0e4b99ffa370fcbd3191e364b634715c7309fea9bfff53076c9bc6e44fa095a3"
+    },
+    {
+      "file": "dear-days-2-call.jpg",
+      "title": "\u3010PV\u3011Cardfight!! Vanguard Dear Days 2",
+      "url": "https://www.youtube.com/watch?v=vXBV5OxQ7rU",
+      "uploader": "CARDFIGHTVanguard",
+      "timestamp_seconds": 66.0,
+      "processing": "Single unchanged video frame exported to JPEG with ffmpeg; research only, not a runtime texture.",
+      "sha256": "d1db8998c3bf55a15863e4551cbe372b084c02497486cf649a32a213c3c9572f"
+    },
+    {
+      "file": "ride-to-victory-field.jpg",
+      "title": "Cardfight!! Vanguard : Ride to Victory - CM - 3DS",
+      "url": "https://www.youtube.com/watch?v=VAXTcdNB53g",
+      "uploader": "HautBasGaucheDroite - JP/\u65e5\u672c",
+      "timestamp_seconds": 16.2,
+      "processing": "Single unchanged video frame exported to JPEG with ffmpeg; research only, not a runtime texture.",
+      "sha256": "b9ce276ea27e6874f7e9ff3731492fe70cd6b9a1e7ac77eaa0789160dfdfdd0b"
+    },
+    {
+      "file": "ride-to-victory-check.jpg",
+      "title": "Cardfight!! Vanguard : Ride to Victory - CM - 3DS",
+      "url": "https://www.youtube.com/watch?v=VAXTcdNB53g",
+      "uploader": "HautBasGaucheDroite - JP/\u65e5\u672c",
+      "timestamp_seconds": 22.1,
+      "processing": "Single unchanged video frame exported to JPEG with ffmpeg; research only, not a runtime texture.",
+      "sha256": "7728ec2707e72b9d1deb98e4f37085fd674cc1fb725a5039a2ee493e18955702"
+    }
+  ]
+}

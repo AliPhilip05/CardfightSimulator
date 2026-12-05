@@ -41,6 +41,7 @@ impl MatchPrompt {
         if let Some(pending) = &game.pending_ability {
             prompt.tag = "CARD ABILITY";
             prompt.step = match pending.step {
+                AbilityStep::Choice => "CHOOSE EFFECT OPTION",
                 AbilityStep::Offer => "AUTO ABILITY",
                 AbilityStep::CounterBlast | AbilityStep::Cost => "PAY COST FIRST",
                 AbilityStep::Effect => "RESOLVE EFFECT",
@@ -50,6 +51,7 @@ impl MatchPrompt {
             };
             prompt.title = pending.instruction();
             prompt.detail = match pending.step {
+                AbilityStep::Choice=>"Choose the printed amount or declare a legal card name.".into(),
                 AbilityStep::Offer => format!("Cost: {}. {}. Activate this ability or decline.",pending.ability.cost_label(),pending.ability.summary()),
                 AbilityStep::CounterBlast => "Click face-up damage cards to turn them face down. Pay the full cost before the effect continues.".into(),
                 AbilityStep::Cost => "Choose the required soul/hand card or highlighted rear-guard. The full cost must be paid before the effect.".into(),
@@ -126,6 +128,21 @@ impl MatchPrompt {
             );
             prompt.combat = Some((attack.attack_power, attack.target_power, attack.shield()));
             if attack.cpu_attacking {
+                let targets = game.battle_guard_targets();
+                if targets.len() > 1 {
+                    prompt.detail="This attack battles multiple units. Select the unit each new guardian will protect, then add guardians.".into();
+                    for target in targets {
+                        prompt.choice(
+                            match target {
+                                AttackUnit::Vanguard => "GUARD VANGUARD",
+                                AttackUnit::Rear(1) => "GUARD LEFT REAR",
+                                _ => "GUARD RIGHT REAR",
+                            },
+                            MatchAction::GuardTarget { target },
+                            target == attack.guard_target,
+                        );
+                    }
+                }
                 prompt.choice(
                     if attack.guardians.is_empty() {
                         "NO GUARD"

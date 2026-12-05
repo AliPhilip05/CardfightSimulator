@@ -28,3 +28,7 @@ Dear Days 2 Vintage trigger selection is preserved in [the power prompt](dear-da
 ## Dear Days 2 card inspection
 
 Publisher Steam captures retain the [full-card deck preview and C: Detail control](dear-days-2-steam-deck-detail.jpg) and [field selection layout](dear-days-2-steam-field.jpg). See the [inspection research](../../research/dear-days-2-card-inspection.md) for observed behavior, the official full-card-detail update, and which input bindings are this project’s adaptations.
+
+## User-supplied promotional motion references
+
+The December 2 reference videos were sampled frame by frame. [Dear Days 2 and Ride to Victory samples](gameplay-motion/sources.json) retain the exact times and hashes. [Research notes](../../research/gameplay-animation-references.md) distinguish observed scenes from this project's adaptations; these frames are not runtime textures. [Recorded native animation review](../gameplay-animations-preview.mp4) shows the application's implementation.

@@ -26,12 +26,14 @@ fn application_icon() -> Option<macroquad::miniquad::conf::Icon> {
 }
 
 fn window_conf() -> Conf {
+    let capture =
+        cfg!(debug_assertions) && std::env::var_os("VANGUARD_ANIMATION_CAPTURE").is_some();
     Conf {
         window_title: "Cardfight!! Vanguard — Limit Break / Break Ride".into(),
-        window_width: 1440,
-        window_height: 960,
+        window_width: if capture { 1280 } else { 1440 },
+        window_height: if capture { 800 } else { 960 },
         window_resizable: true,
-        high_dpi: true,
+        high_dpi: !capture,
         icon: application_icon(),
         ..Default::default()
     }
@@ -41,6 +43,10 @@ fn window_conf() -> Conf {
 async fn main() {
     platform::install_application_icon();
     let mut app = App::load().await;
+    #[cfg(debug_assertions)]
+    if ui::record_animation_review(&mut app).await {
+        return;
+    }
     loop {
         app.draw();
         next_frame().await;

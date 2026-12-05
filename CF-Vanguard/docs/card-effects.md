@@ -2,7 +2,7 @@
 
 Production abilities come exclusively from `assets/official_era_cards.json`. There are **no hand-authored per-card ability definitions or override files**. `scripts/compile_card_effects.py` parses complete printed skills into `assets/card_effects.generated.json`, which the runtime reads or falls back to its embedded copy. Do not edit generated abilities: extend the shared grammar and rule mechanics, regenerate, and test the resulting catalog behavior.
 
-**Full automation remains unfinished:** 1,602 of 2,059 distinct-name skills compile to executable rules; 457 remain disabled. Across all printings, 2,014 of 2,635 skills compile. The pool contains 2,083 printings and 1,734 distinct card names. [Coverage report](card-effect-coverage.json) records every extracted skill, exact printing, source URL, and missing-mechanic reason. The earlier 2,065 count included five inline rule-type references and one granted skill split by malformed HTML as separate skills; extraction now excludes the references and retains that grant inside its enclosing skill. Recognition counts do not establish complete behavior for a card whose other skills are unsupported.
+**Catalog compilation is complete:** all 2,057 distinct-name printed skills and all 2,633 skills across 2,083 printings compile to executable rules. The pool contains 1,734 distinct names. [Coverage report](card-effect-coverage.json) retains every skill, exact printing and source URL; none currently carries an unsupported marker. The earlier 2,065 total counted five inline rule-type references and three grants split from their enclosing skills by malformed source HTML. Those eight false headers are excluded; no cards were removed. The tests validate every generated definition and exercise shared mechanics and representative card sequences; these totals do not claim exhaustive testing of every possible match interaction.
 
 ## Compilation and verification
 
@@ -25,7 +25,7 @@ The generated JSON is an intermediate representation. Each entry contains a zero
 
 Hover and press **V**, or middle-click, to inspect a visible card. Card Abilities/View Card also open inspection. Full sourced artwork sits beside scrollable printed rules. Field skills show source circles, timing, cost, and readiness or a reason activation is unavailable. The fight pauses during inspection. Hidden opposing hand/deck cards, locked cards, and face-down damage remain hidden.
 
-An ability's readable printed text may include unsupported skills. The inspector does not imply that all visible text executes.
+The inspector shows the complete sourced rules and current activation requirements. Unknown text introduced by a future catalog update still fails closed and appears with its rejection reason.
 
 ## Multiple skills and action sequences
 
@@ -33,7 +33,7 @@ Each card retains all printed skills, and each skill contains an ordered action 
 
 Unit selections carry a count, an up-to flag, source exclusion, clan/grade/name filters, and ordered actions. Selected field-object identities are retained until selection completes. The same unit cannot be selected twice; retirement excludes Vanguards. Mandatory selections resolve as far as available units allow. Optional selections expose **Done Selecting**, including choosing zero. Stand, rest, power, retirement and deferred end-of-turn actions use this shared representation.
 
-Requirements and optional payments are not silently extended across independent sentences. Supported scoped clauses suspend and resume their parent, so declining a payment does not suppress a later independent sentence. More complex dependencies remain disabled. [Rule research](research/ability-engine-rules.md) records the source and boundaries.
+Requirements and optional payments are not silently extended across independent sentences. Supported scoped clauses suspend and resume their parent, so declining a payment does not suppress a later independent sentence. Declared names, reveal matches, successful rides, original paid power, exact-name discards and conditional delayed returns retain their result context across nested clauses. [Rule research](research/ability-engine-rules.md) records the source and boundaries.
 
 ## Costs and targets
 
@@ -116,4 +116,27 @@ Earlier native captures show [inspection](images/card-details.png) and [CB2 awai
 - Live continuous rules include criticals, front-row auras, same-column/slot/locked/open counts, distinct names, bound-by-source counts, attack/boost/guard restrictions and trigger nullification. Battle-only criticals expire at each close step.
 - Frozen units skip their next natural Stand; effect Stand remains possible. Intercept restrictions, guardian shield bonuses, moving selected units and end-of-battle return effects use current unit identities.
 
-Still missing are complex dependent/branching selections, non-field AUTO listeners, some reveal/declare/reorder flows, quintet and guardian removal, temporary ride restoration, additional-clan rules, unlock/relock and several additional costs and event forms. Consult the generated per-printing audit rather than treating recognized grammar as proof that every skill on a card works.
+The current catalog has no rejected skills. Simultaneous ability ordering still follows the engine queue; this project does not implement every optional ordering interaction from the comprehensive rules.
+
+## Shared mechanics added in this batch
+
+The engine now reserves the entire remaining payment, including named face-up damage needed after Counter-Blast, and supports revealing a hand payment without moving it, reveal-then-deck payments, ordered top-deck costs, and one-or-more field payments. The Re-birth checks its five locked cards after paying its variable lock cost. Declared once-per-turn consumption can survive declining its granted optional restand.
+
+Off-field AUTO listeners, draws/soul-entry/rest/lock/unlock/drive events, additional clans and Reverse clan auras, natural/forced unlock with one-turn unlock suppression, alternate victory, guardian calls from revealed deck windows, selected-name searches, multiple distinct hand reveals and dependent result clauses use shared executable rules. Opponent discard decisions display the affected player's hand and preserve the original ability controller. Unknown continuations still disable the whole skill.
+
+Earlier source-text corrections were verified against the already collected official card images: Monaka's first ACT has `(VC)` (`EB07_003EN.png`, also its special printing), and Blade Arm Leprechaun has a Counter-Blast 1 payment (`EB08_027EN.png`). The records retain `text_api_original` and `text_verified_from`. These correct the collected source, rather than supplying hand-authored abilities.
+
+## Final catalog mechanics
+
+- Alternative cost zones share one picker and reserve the complete remaining payment. Street Bouncer's rest cost checks the source column; Burnout and Reit offer their later cost only after the printed preliminary action succeeds.
+- Name declarations use a searchable list of legal catalog names. Reveal, declaration match/mismatch, grade-limited superior ride, draw-up-to quantities and selecting a continuous skill have explicit decisions. Effect reveals never activate triggers.
+- Temporary hand binds are face down; the owner can inspect them, while opposing selections hide their artwork. Characteristic filters cannot read face-down bound cards. Deferred returns retain the physical card and zone incarnation, so a card that leaves and reenters bind is not returned by an expired reference.
+- Lawkeeper tracks its own bound group, recalls up to four face-up cards at end of turn, and drops its remaining group. Kabukicongo's conditional return uses the same captured group. Other bind cards stay untouched.
+- Monarch Alfred orders rear-guards and locked cards onto the deck before inspecting five. Same-name searches remember the selected name even after the original unit moves. Deferred call returns and Quantum Mechanics' follow-up depend on the original field object. Stil Vampir restores through the opponent's soul selection.
+- Multi-front attacks compare every target, assign guardians to individual targets and perform a single drive sequence. Guardian retirement can nullify its own protection without clearing another guardian's protection. Rubidium redirects all guardians and attacked targets. Yatagarasu consumes its once-per-battle guardian-drop callback once.
+- Direct damage performs a genuine damage check without creating attack/guard/hit events, then resumes the suspended skill. Drive callbacks retain the revealed card after transfer to hand. Check cards never remain in the trigger zone.
+- Permanent critical/continuous grants survive turn expiry; temporary loss of a continuous skill affects live queries and expires at turn end. Called-unit history, original retired payment power, normal-ride restrictions, race filters and source-effect-filtered retirement events use shared rules.
+
+`remaining_skill_tests.rs` covers the final payment, name, bind, ride, guardian, continuous-loss and permanent-grant flows against actual generated card definitions. Compiler tests require zero unsupported entries across both aliases and every exact printing, and the strict runtime test parses each entry independently.
+
+Additional catalog corrections were verified against collected official images: Agravain (`BT06_015EN.png`) and Gyras (`BT06_036EN.png`) keep their granted text enclosed; Dungaree Unlimited (`BT12_004EN.png`, `BT12_S04EN.png`) has the printed turn duration; Nata (`BT14_039EN.png`) selects the Vanguard; Jupiter (`BT14_028EN.png`, `TD13_006EN.png`) uses +3000; Gancelot (`TD08_001EN.png`) has CONT Lord; and classic Overlord (`TD02_001EN.png`) checks another Kagero unit. Original API text and image provenance remain on each corrected record.

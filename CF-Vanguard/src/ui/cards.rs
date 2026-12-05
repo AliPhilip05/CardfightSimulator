@@ -464,7 +464,7 @@ pub(super) fn draw_player_hand(
     };
     let active = hovered.or(selected);
     draw_text(
-        &format!("HAND  {}", layout.count),
+        format!("HAND  {}", layout.count),
         panel.x + HAND_GUTTER,
         panel.y + 19.0,
         15.0,

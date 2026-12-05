@@ -87,9 +87,13 @@ pub struct Card {
     pub instance_id: u64,
     pub zone_object_id: u64,
     pub bound_by: Option<u64>,
+    pub bind_face_up: bool,
     pub definition_id: Option<&'static str>,
     pub name: &'static str,
     pub clan: &'static str,
+    pub race: Option<String>,
+    pub additional_clans: Vec<String>,
+    pub granted_clans: Vec<String>,
     pub grade: u8,
     pub power: i32,
     pub shield: i32,
@@ -110,9 +114,13 @@ impl Card {
             instance_id: next_card_id(),
             zone_object_id: next_card_id(),
             bound_by: None,
+            bind_face_up: true,
             definition_id: None,
             name,
             clan,
+            race: None,
+            additional_clans: Vec::new(),
+            granted_clans: Vec::new(),
             grade,
             power,
             shield,
@@ -127,9 +135,13 @@ impl Card {
             instance_id: next_card_id(),
             zone_object_id: next_card_id(),
             bound_by: None,
+            bind_face_up: true,
             definition_id: None,
             name,
             clan,
+            race: None,
+            additional_clans: Vec::new(),
+            granted_clans: Vec::new(),
             grade: 0,
             power: 5000,
             shield: if kind == Trigger::Draw { 5000 } else { 10000 },
@@ -139,11 +151,75 @@ impl Card {
         }
     }
 
+    pub fn has_clan(&self, clan: &str) -> bool {
+        self.clan == clan
+            || self
+                .additional_clans
+                .iter()
+                .chain(&self.granted_clans)
+                .any(|c| c == clan)
+    }
+    pub fn shares_clan(&self, other: &Card) -> bool {
+        other.has_clan(self.clan)
+            || self
+                .additional_clans
+                .iter()
+                .chain(&self.granted_clans)
+                .any(|c| other.has_clan(c))
+    }
+    pub fn with_catalog_traits(mut self) -> Self {
+        static RACES: std::sync::OnceLock<std::collections::HashMap<String, String>> =
+            std::sync::OnceLock::new();
+        let races = RACES.get_or_init(|| {
+            let r: serde_json::Value =
+                serde_json::from_str(include_str!("../../assets/official_era_cards.json")).unwrap();
+            r["cards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|c| {
+                    Some((
+                        c["card_number"].as_str()?.to_owned(),
+                        c["tribe"].as_str()?.to_owned(),
+                    ))
+                })
+                .collect()
+        });
+        self.race = self.definition_id.and_then(|id| races.get(id)).cloned();
+
+        static RULES: std::sync::OnceLock<crate::game::effects::EffectCatalog> =
+            std::sync::OnceLock::new();
+        let rules = RULES.get_or_init(|| {
+            crate::game::effects::EffectCatalog::parse(include_str!(
+                "../../assets/card_effects.generated.json"
+            ))
+            .expect("generated intrinsic card traits")
+        });
+        self.additional_clans = rules
+            .for_definition(&self)
+            .iter()
+            .filter(|a| {
+                a.timing == crate::game::effects::Timing::Continuous
+                    && a.conditions.is_empty()
+                    && a.unsupported.is_none()
+            })
+            .flat_map(|a| &a.effects)
+            .filter_map(|e| {
+                if let crate::game::effects::Effect::AdditionalClan(clan) = e {
+                    Some(clan.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        self
+    }
     pub fn instantiate(&self) -> Self {
         let mut card = self.clone();
         card.instance_id = next_card_id();
         card.zone_object_id = next_card_id();
         card.bound_by = None;
+        card.bind_face_up = true;
         card
     }
     pub fn art_key(&self) -> String {
@@ -162,6 +238,9 @@ pub struct Unit {
     pub rested: bool,
     pub power_bonus: i32,
     pub critical_bonus: i32,
+    pub permanent_critical_bonus: i32,
+    pub permanent_abilities: Vec<super::effects::GrantedAbility>,
+    pub lost_abilities: Vec<String>,
     pub locked: bool,
     pub used_abilities: Vec<String>,
     pub granted_abilities: Vec<super::effects::GrantedAbility>,
@@ -171,6 +250,7 @@ pub struct Unit {
     pub battle_power_bonus: i32,
     pub battle_critical_bonus: i32,
     pub skip_next_stand: bool,
+    pub skip_next_unlock: bool,
     pub intercept_disabled: bool,
 }
 
@@ -182,6 +262,9 @@ impl Unit {
             rested: false,
             power_bonus: 0,
             critical_bonus: 0,
+            permanent_critical_bonus: 0,
+            permanent_abilities: Vec::new(),
+            lost_abilities: Vec::new(),
             locked: false,
             used_abilities: Vec::new(),
             granted_abilities: Vec::new(),
@@ -191,12 +274,13 @@ impl Unit {
             battle_power_bonus: 0,
             battle_critical_bonus: 0,
             skip_next_stand: false,
+            skip_next_unlock: false,
             intercept_disabled: false,
         }
     }
 
     pub fn critical(&self) -> i32 {
-        1 + self.critical_bonus + self.battle_critical_bonus
+        1 + self.critical_bonus + self.battle_critical_bonus + self.permanent_critical_bonus
     }
 
     pub fn power(&self) -> i32 {

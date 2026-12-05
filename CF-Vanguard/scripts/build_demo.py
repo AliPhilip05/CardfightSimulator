@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Build a native, versioned demo archive. Requires Python 3.11+ and Rust."""
+
 from __future__ import annotations
 
 import argparse
@@ -21,24 +22,45 @@ COPY_IGNORE = shutil.ignore_patterns(".DS_Store", "__pycache__", "*.pyc")
 
 
 def project_version(root: Path) -> str:
-    return tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+    return tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["package"][
+        "version"
+    ]
 
 
 def native_arch() -> str:
     details = subprocess.check_output(["rustc", "-vV"], text=True)
-    host = next(line.removeprefix("host: ") for line in details.splitlines() if line.startswith("host: "))
+    host = next(
+        line.removeprefix("host: ")
+        for line in details.splitlines()
+        if line.startswith("host: ")
+    )
     if os.environ.get("CARGO_BUILD_TARGET", host) != host:
-        raise ValueError("Build this demo on its destination OS; remove CARGO_BUILD_TARGET for a native build.")
+        raise ValueError(
+            "Build this demo on its destination OS; remove CARGO_BUILD_TARGET for a native build."
+        )
     return {"aarch64": "arm64"}.get(host.split("-")[0], host.split("-")[0])
 
 
 def build_binary(root: Path, debug: bool) -> Path:
-    subprocess.run([sys.executable, str(root / "scripts/compile_card_effects.py"), "--check"], cwd=root, check=True)
-    command = ["cargo", "build", "--locked", "--bin", "vanguard_story", "--message-format=json-render-diagnostics"]
+    subprocess.run(
+        [sys.executable, str(root / "scripts/compile_card_effects.py"), "--check"],
+        cwd=root,
+        check=True,
+    )
+    command = [
+        "cargo",
+        "build",
+        "--locked",
+        "--bin",
+        "vanguard_story",
+        "--message-format=json-render-diagnostics",
+    ]
     if not debug:
         command.append("--release")
     # Cargo reports the actual output, including custom target directories.
-    result = subprocess.run(command, cwd=root, check=True, stdout=subprocess.PIPE, text=True)
+    result = subprocess.run(
+        command, cwd=root, check=True, stdout=subprocess.PIPE, text=True
+    )
     for line in reversed(result.stdout.splitlines()):
         message = json.loads(line)
         if message.get("reason") == "compiler-artifact" and message.get("executable"):
@@ -52,13 +74,25 @@ def copy_resources(root: Path, destination: Path) -> None:
     legacy = assets / "card_effects.json"
     if legacy.exists():
         legacy.unlink()
-    shutil.copytree(root / "assets/card_images", assets / "card_images", dirs_exist_ok=True, ignore=COPY_IGNORE)
-    shutil.copy2(root / "assets/card_effects.generated.json", assets / "card_effects.generated.json")
+    shutil.copytree(
+        root / "assets/card_images",
+        assets / "card_images",
+        dirs_exist_ok=True,
+        ignore=COPY_IGNORE,
+    )
+    shutil.copy2(
+        root / "assets/card_effects.generated.json",
+        assets / "card_effects.generated.json",
+    )
     # Include the existing attribution, source manifests, and font/icon licenses.
     notices = [
-        "assets/README.md", "assets/fonts/OFL.txt", "assets/lucide-LICENSE.txt",
-        "assets/tabletop/sources.json", "assets/clans/sources.json",
-        "assets/branding/provenance.json", "assets/branding/sources/sources.json",
+        "assets/README.md",
+        "assets/fonts/OFL.txt",
+        "assets/lucide-LICENSE.txt",
+        "assets/tabletop/sources.json",
+        "assets/clans/sources.json",
+        "assets/branding/provenance.json",
+        "assets/branding/sources/sources.json",
     ]
     for relative in notices:
         source = root / relative
@@ -100,9 +134,9 @@ def player_readme(system: str, version: str, arch: str) -> str:
     instructions = {
         "windows": "Extract the whole ZIP, then double-click vanguard_story.exe. Keep assets beside the EXE.",
         "linux": "Extract the tar.gz and run ./vanguard_story from its extracted folder. Keep assets beside it.\n"
-                 "Requires a graphical desktop (X11 or XWayland), OpenGL drivers, and system X11/Xi libraries.\n"
-                 "On Ubuntu/Debian: sudo apt install libx11-6 libxi6 libgl1\n"
-                 "The CI build targets Ubuntu 22.04 or newer; older distributions are not verified.",
+        "Requires a graphical desktop (X11 or XWayland), OpenGL drivers, and system X11/Xi libraries.\n"
+        "On Ubuntu/Debian: sudo apt install libx11-6 libxi6 libgl1\n"
+        "The CI build targets Ubuntu 22.04 or newer; older distributions are not verified.",
         "macos": "Extract the ZIP, drag Cardfight Vanguard.app into Applications, then open it.",
     }
     return (
@@ -121,50 +155,81 @@ def player_readme(system: str, version: str, arch: str) -> str:
 
 def linux_archive_entry(info: tarfile.TarInfo) -> tarfile.TarInfo:
     # Record portable permissions explicitly, including when testing on Windows.
-    info.mode = 0o755 if info.isdir() or Path(info.name).name == "vanguard_story" else 0o644
+    info.mode = (
+        0o755 if info.isdir() or Path(info.name).name == "vanguard_story" else 0o644
+    )
     info.uid = info.gid = 0
     info.uname = info.gname = ""
     return info
 
 
-def create_archive(root: Path, binary: Path, version: str, system: str, arch: str, output: Path) -> Path:
+def create_archive(
+    root: Path, binary: Path, version: str, system: str, arch: str, output: Path
+) -> Path:
     output.mkdir(parents=True, exist_ok=True)
     name = f"Cardfight-Vanguard-{version}-{system}-{arch}"
     with tempfile.TemporaryDirectory(prefix="vanguard-demo-") as staging:
         folder = Path(staging) / name
         folder.mkdir()
-        (folder / "README.txt").write_text(player_readme(system, version, arch), encoding="utf-8")
+        (folder / "README.txt").write_text(
+            player_readme(system, version, arch), encoding="utf-8"
+        )
         if system == "macos":
             package_macos(root, binary, version, folder / "Cardfight Vanguard.app")
             archive = output / f"{name}.zip"
-            subprocess.run(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", str(folder), str(archive)], check=True)
+            subprocess.run(
+                [
+                    "ditto",
+                    "-c",
+                    "-k",
+                    "--sequesterRsrc",
+                    "--keepParent",
+                    str(folder),
+                    str(archive),
+                ],
+                check=True,
+            )
         else:
-            executable = folder / ("vanguard_story.exe" if system == "windows" else "vanguard_story")
+            executable = folder / (
+                "vanguard_story.exe" if system == "windows" else "vanguard_story"
+            )
             shutil.copy2(binary, executable)
             executable.chmod(0o755)
             copy_resources(root, folder)
-            shutil.copy2(root / "assets/branding/app-icon-256.png", folder / "app-icon.png")
+            shutil.copy2(
+                root / "assets/branding/app-icon-256.png", folder / "app-icon.png"
+            )
             if system == "windows":
-                shutil.copy2(root / "assets/branding/app-icon.ico", folder / "app-icon.ico")
-                archive = Path(shutil.make_archive(str(output / name), "zip", staging, name))
+                shutil.copy2(
+                    root / "assets/branding/app-icon.ico", folder / "app-icon.ico"
+                )
+                archive = Path(
+                    shutil.make_archive(str(output / name), "zip", staging, name)
+                )
             else:
                 archive = output / f"{name}.tar.gz"
                 with tarfile.open(archive, "w:gz") as handle:
                     handle.add(folder, arcname=name, filter=linux_archive_entry)
     checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
-    archive.with_name(archive.name + ".sha256").write_text(f"{checksum}  {archive.name}\n", encoding="utf-8")
+    archive.with_name(archive.name + ".sha256").write_text(
+        f"{checksum}  {archive.name}\n", encoding="utf-8"
+    )
     return archive
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--debug", action="store_true", help="Package a debug build instead of release")
+    parser.add_argument(
+        "--debug", action="store_true", help="Package a debug build instead of release"
+    )
     args = parser.parse_args()
     if sys.platform not in SYSTEMS:
         parser.error("Supported build hosts: macOS, Windows, and Linux.")
     arch = native_arch()
     binary = build_binary(ROOT, args.debug)
-    archive = create_archive(ROOT, binary, project_version(ROOT), SYSTEMS[sys.platform], arch, ROOT / "dist")
+    archive = create_archive(
+        ROOT, binary, project_version(ROOT), SYSTEMS[sys.platform], arch, ROOT / "dist"
+    )
     print(f"Built {archive}\nSHA-256: {archive.name}.sha256")
 
 

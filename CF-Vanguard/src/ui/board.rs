@@ -1,4 +1,7 @@
 //! The shared geometry for drawing and clicking the tabletop.
+mod damage;
+use damage::{draw_damage, draw_damage_preview, DamageInteraction};
+mod geometry;
 
 use super::cards::{draw_card_face, draw_field_unit, draw_guard_card};
 use super::drawing::{draw_centered, draw_round_panel, draw_wrapped, CREAM, PANEL};
@@ -53,6 +56,7 @@ impl TabletopArt {
 
 #[derive(Default)]
 pub(super) struct BattlefieldHighlights {
+    pub(super) hidden_cards: Vec<u64>,
     pub(super) player_rear: [Option<Color>; 5],
     pub(super) cpu_rear: [Option<Color>; 5],
     pub(super) player_vanguard: Option<Color>,
@@ -67,141 +71,15 @@ pub(super) struct BattlefieldLayout {
     scale: f32,
 }
 
-impl BattlefieldLayout {
-    pub(super) fn new(bounds: Rect) -> Self {
-        let scale = (bounds.w / MIN_WIDTH)
-            .min(bounds.h / TABLE_HEIGHT)
-            .max(0.001);
-        let height = TABLE_HEIGHT * scale;
-        Self {
-            bounds: Rect::new(
-                bounds.x,
-                bounds.y + (bounds.h - height) * 0.5,
-                bounds.w,
-                height,
-            ),
-            width: bounds.w / scale,
-            scale,
-        }
-    }
+/// Progress values shared by the field's animation layers.
+pub(super) struct BattlefieldAnimation {
+    pub(super) stand: Option<(bool, f32)>,
+    pub(super) trigger_progress: f32,
+}
 
-    fn point(&self, local: Vec2) -> Vec2 {
-        let perspective = 0.86 + 0.14 * (local.y / TABLE_HEIGHT);
-        vec2(self.bounds.x, self.bounds.y)
-            + vec2(
-                self.width * 0.5 + (local.x - self.width * 0.5) * perspective,
-                local.y,
-            ) * self.scale
-    }
-
-    fn scale_at(&self, center: Vec2) -> f32 {
-        self.scale * (0.86 + 0.14 * (center.y / TABLE_HEIGHT))
-    }
-
-    fn rect(&self, center: Vec2, size: Vec2) -> Rect {
-        let size = size * self.scale_at(center);
-        let origin = self.point(center) - size * 0.5;
-        Rect::new(origin.x, origin.y, size.x, size.y)
-    }
-
-    fn side_point(&self, player_point: Vec2, cpu: bool) -> Vec2 {
-        if cpu {
-            vec2(self.width, TABLE_HEIGHT) - player_point
-        } else {
-            player_point
-        }
-    }
-
-    fn row_center(&self, column: usize, front: bool, cpu: bool) -> Vec2 {
-        let cpu_y = if front { CPU_FRONT_Y } else { CPU_BACK_Y };
-        let player_x = self.width * COLUMN_FRACTIONS[column];
-        self.side_point(vec2(player_x, TABLE_HEIGHT - cpu_y), cpu)
-    }
-
-    fn rear_center(&self, slot: usize, cpu: bool) -> Vec2 {
-        const SLOT_POSITION: [(usize, bool); 5] =
-            [(0, false), (0, true), (1, false), (2, true), (2, false)];
-        let (column, front) = SLOT_POSITION[slot];
-        self.row_center(column, front, cpu)
-    }
-
-    fn vanguard_center(&self, cpu: bool) -> Vec2 {
-        self.row_center(1, true, cpu)
-    }
-
-    fn guardian_center(&self) -> Vec2 {
-        vec2(self.width * 0.5, CENTER_Y)
-    }
-
-    pub(super) fn unit_rect(&self, unit: AttackUnit, cpu: bool) -> Rect {
-        let center = match unit {
-            AttackUnit::Vanguard => self.vanguard_center(cpu),
-            AttackUnit::Rear(slot) => self.rear_center(slot, cpu),
-        };
-        self.rect(center, CARD_SIZE)
-    }
-
-    pub(super) fn deck_rect(&self, cpu: bool) -> Rect {
-        self.rect(
-            self.side_point(vec2(self.width * 0.90, 511.0), cpu),
-            vec2(76.0, 110.0),
-        )
-    }
-
-    pub(super) fn check_rect(&self, cpu: bool) -> Rect {
-        self.rect(
-            self.side_point(vec2(self.width * 0.90, 350.0), cpu),
-            vec2(87.0, 126.0),
-        )
-    }
-
-    fn damage_center(&self, cpu: bool) -> Vec2 {
-        self.side_point(vec2(self.width * 0.10, 580.0), cpu)
-    }
-
-    fn damage_card(&self, index: usize, cpu: bool) -> Rect {
-        let directions = if cpu { -1.0 } else { 1.0 };
-        let offset = vec2(0.0, (index as f32 - 2.5) * DAMAGE_STEP) * directions;
-        self.rect(self.damage_center(cpu) + offset, DAMAGE_CARD_SIZE)
-    }
-
-    pub(super) fn damage_at(&self, mouse: Vec2, count: usize, cpu: bool) -> Option<usize> {
-        // Later cards are painted on top; the exposed strip still selects each
-        // earlier card. Keep this order identical to the rendering order.
-        (0..count.min(6))
-            .rev()
-            .find(|&index| self.damage_card(index, cpu).contains(mouse))
-    }
-
-    fn unit_at(&self, mouse: Vec2, center: Vec2) -> bool {
-        self.point(center).distance(mouse) <= CIRCLE_RADIUS * self.scale_at(center)
-            || self.rect(center, CARD_SIZE).contains(mouse)
-    }
-
-    pub(super) fn rear_at(&self, mouse: Vec2, cpu: bool) -> Option<usize> {
-        (0..5).find(|&slot| self.unit_at(mouse, self.rear_center(slot, cpu)))
-    }
-
-    pub(super) fn vanguard_at(&self, mouse: Vec2, cpu: bool) -> bool {
-        self.unit_at(mouse, self.vanguard_center(cpu))
-    }
-
-    pub(super) fn guardian_at(&self, mouse: Vec2) -> bool {
-        let delta = mouse - self.point(self.guardian_center());
-        (delta / (GUARDIAN_RADII * self.scale)).length_squared() <= 1.0
-    }
-
-    fn label(&self, text: &str, local: Vec2, size: f32, color: Color) {
-        let point = self.point(local);
-        draw_centered(
-            text,
-            point.x,
-            point.y,
-            0.0,
-            (size * self.scale).max(8.0),
-            color,
-        );
-    }
+struct UnitAnimation {
+    stand_progress: f32,
+    power_pending: i32,
 }
 
 pub(super) fn draw_battlefield(
@@ -211,9 +89,12 @@ pub(super) fn draw_battlefield(
     art: &TabletopArt,
     highlights: &BattlefieldHighlights,
     guardians: &[Card],
-    stand_animation: Option<(bool, f32)>,
-    trigger_progress: f32,
+    animation: BattlefieldAnimation,
 ) {
+    let BattlefieldAnimation {
+        stand: stand_animation,
+        trigger_progress,
+    } = animation;
     draw_table_surface(layout);
     let trigger_choice = game.trigger_decision().is_some();
     if !trigger_choice && game.trigger_result.is_none() {
@@ -261,8 +142,10 @@ pub(super) fn draw_battlefield(
                 display_unit.as_ref(),
                 highlight,
                 card_art,
-                stand_progress,
-                power_pending(target),
+                UnitAnimation {
+                    stand_progress,
+                    power_pending: power_pending(target),
+                },
                 &art.critical_icon,
             );
             if let Some(color) = highlight.filter(|_| trigger_choice && !cpu) {
@@ -304,7 +187,9 @@ pub(super) fn draw_battlefield(
             );
             draw_unit(
                 center,
-                side.rear[slot].as_ref(),
+                side.rear[slot]
+                    .as_ref()
+                    .filter(|u| !highlights.hidden_cards.contains(&u.card.instance_id)),
                 *highlight,
                 AttackUnit::Rear(slot),
             );
@@ -319,7 +204,9 @@ pub(super) fn draw_battlefield(
         );
         draw_unit(
             center,
-            side.vanguard.as_ref(),
+            side.vanguard
+                .as_ref()
+                .filter(|u| !highlights.hidden_cards.contains(&u.card.instance_id)),
             vanguard_highlight,
             AttackUnit::Vanguard,
         );
@@ -544,10 +431,13 @@ fn draw_circle_unit(
     unit: Option<&Unit>,
     highlight: Option<Color>,
     card_art: &HashMap<String, Texture2D>,
-    stand_progress: f32,
-    power_pending: i32,
+    animation: UnitAnimation,
     critical_icon: &Texture2D,
 ) {
+    let UnitAnimation {
+        stand_progress,
+        power_pending,
+    } = animation;
     if let Some(color) = highlight {
         let point = layout.point(center);
         let radius = CIRCLE_RADIUS * layout.scale_at(center);
@@ -636,160 +526,6 @@ fn draw_guardians(
         let center = start + vec2(index as f32 * spacing, 0.0);
         draw_guard_card(layout.rect(center, size), card, card_art);
     }
-}
-
-struct DamageInteraction {
-    can_flip: bool,
-    heal_choice: bool,
-    paying_cb: bool,
-    payable_damage: u64,
-}
-
-fn draw_damage<'a>(
-    side: &'a Player,
-    layout: &BattlefieldLayout,
-    cpu: bool,
-    art: &TabletopArt,
-    card_art: &HashMap<String, Texture2D>,
-    mouse: Vec2,
-    interaction: DamageInteraction,
-) -> Option<(&'a Card, Rect)> {
-    let DamageInteraction {
-        can_flip,
-        heal_choice,
-        paying_cb,
-        payable_damage,
-    } = interaction;
-    let center = layout.damage_center(cpu);
-    let panel = layout.rect(center, DAMAGE_POCKET);
-    draw_zone_frame(panel);
-    let label_y = if cpu { 149.0 } else { -149.0 };
-    layout.label(
-        &format!("DAMAGE {}/6", side.damage.len()),
-        center + vec2(0.0, label_y),
-        12.0,
-        INK,
-    );
-    // One printed pocket with an overlapping stack, not six independent slots.
-    if side.damage.is_empty() {
-        layout.label("DAMAGE", center, 11.0, tint(INK, 0.45));
-        layout.label("ZONE", center + vec2(0.0, 16.0), 11.0, tint(INK, 0.45));
-    }
-    let hovered_index = layout.damage_at(mouse, side.damage.len(), cpu);
-    let mut hovered = None;
-    for (index, damage) in side.damage.iter().take(6).enumerate() {
-        let bounds = layout.damage_card(index, cpu);
-        if damage.face_up {
-            draw_card_face(bounds, &damage.card, true, card_art);
-        } else {
-            let size = vec2(bounds.h, bounds.w);
-            let origin = bounds.center() - size * 0.5;
-            draw_texture_ex(
-                art.sleeve(cpu),
-                origin.x,
-                origin.y,
-                WHITE,
-                DrawTextureParams {
-                    dest_size: Some(size),
-                    rotation: std::f32::consts::FRAC_PI_2
-                        + if cpu { std::f32::consts::PI } else { 0.0 },
-                    ..Default::default()
-                },
-            );
-        }
-        let payable = payable_damage & (1u64 << index) != 0;
-        if !cpu && paying_cb && payable {
-            draw_rectangle_lines(
-                bounds.x,
-                bounds.y,
-                bounds.w,
-                bounds.h,
-                2.0,
-                Color::from_rgba(246, 209, 75, 255),
-            );
-        }
-        if hovered_index == Some(index) {
-            if damage.face_up {
-                hovered = Some((&damage.card, bounds));
-            }
-            if !cpu && (can_flip || heal_choice || paying_cb && payable) {
-                draw_rectangle_lines(
-                    bounds.x - 2.0,
-                    bounds.y - 2.0,
-                    bounds.w + 4.0,
-                    bounds.h + 4.0,
-                    2.0,
-                    Color::from_rgba(96, 214, 255, 255),
-                );
-            }
-        }
-    }
-    let resources = center + vec2(0.0, if cpu { -149.0 } else { 149.0 });
-    draw_count(
-        layout,
-        resources,
-        &format!("CB {} / {}", side.face_up_damage(), side.damage.len()),
-    );
-    if !cpu && (can_flip || heal_choice || paying_cb) {
-        if let Some(index) = hovered_index {
-            draw_count(
-                layout,
-                center + vec2(0.0, -172.0),
-                if paying_cb {
-                    if side.damage[index].face_up {
-                        "CLICK: PAY COUNTER-BLAST"
-                    } else {
-                        "ALREADY FACE DOWN"
-                    }
-                } else if heal_choice {
-                    "CLICK: HEAL DAMAGE"
-                } else if side.damage[index].face_up {
-                    "CLICK: COUNTER-BLAST"
-                } else {
-                    "CLICK: TURN FACE UP"
-                },
-            );
-        }
-    }
-
-    hovered
-}
-
-fn draw_damage_preview(
-    layout: &BattlefieldLayout,
-    area: Rect,
-    cpu: bool,
-    card: &Card,
-    card_art: &HashMap<String, Texture2D>,
-) {
-    let factor = layout.scale.clamp(0.56, 1.18);
-    let width = 145.0 * factor;
-    let height = 209.0 * factor;
-    let pad = 8.0;
-    let caption = 25.0;
-    let min_x = layout.bounds.left() + pad;
-    let max_x = (layout.bounds.right() - width - pad * 2.0).max(min_x);
-    let x = if cpu {
-        area.left() - width - pad * 2.0
-    } else {
-        area.right() + pad * 2.0
-    }
-    .clamp(min_x, max_x);
-    let top = layout.bounds.top() + pad;
-    let y = (area.center().y - height * 0.5).clamp(
-        top,
-        (layout.bounds.bottom() - height - caption - pad * 2.0).max(top),
-    );
-    draw_round_panel(
-        x - pad,
-        y - pad,
-        width + pad * 2.0,
-        height + caption + pad,
-        PANEL,
-        EDGE,
-    );
-    draw_card_face(Rect::new(x, y, width, height), card, false, card_art);
-    draw_wrapped(card.name, x, y + height + 11.0, width, 10.5, CREAM, 2);
 }
 
 fn draw_sleeve(bounds: Rect, sleeve: &Texture2D, cpu: bool) {
@@ -932,105 +668,4 @@ fn tint(color: Color, alpha: f32) -> Color {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn each_front_circle_aligns_with_its_back_circle() {
-        let layout = BattlefieldLayout::new(Rect::new(16.0, 74.0, 1408.0, 681.0));
-        for cpu in [true, false] {
-            let front = [
-                layout.rear_center(1, cpu),
-                layout.vanguard_center(cpu),
-                layout.rear_center(3, cpu),
-            ];
-            let back = [0, 2, 4].map(|slot| layout.rear_center(slot, cpu));
-            for (front, back) in front.into_iter().zip(back) {
-                assert_eq!(front.x, back.x);
-                let expected = if cpu {
-                    CPU_FRONT_Y
-                } else {
-                    TABLE_HEIGHT - CPU_FRONT_Y
-                };
-                assert_eq!(front.y, expected);
-                let expected = if cpu {
-                    CPU_BACK_Y
-                } else {
-                    TABLE_HEIGHT - CPU_BACK_Y
-                };
-                assert_eq!(back.y, expected);
-            }
-        }
-        assert_eq!(
-            layout.vanguard_center(true).x,
-            layout.vanguard_center(false).x
-        );
-    }
-
-    #[test]
-    fn shrinking_the_table_preserves_unit_and_guardian_hit_areas() {
-        let layout = BattlefieldLayout::new(Rect::new(16.0, 74.0, 744.0, 440.0));
-        for cpu in [true, false] {
-            for slot in 0..5 {
-                let center = layout.point(layout.rear_center(slot, cpu));
-                assert_eq!(layout.rear_at(center, cpu), Some(slot));
-                assert_eq!(layout.rear_at(center, !cpu), None);
-                assert!(!layout.vanguard_at(center, cpu));
-            }
-            assert!(layout.vanguard_at(layout.point(layout.vanguard_center(cpu)), cpu));
-        }
-        let center = layout.guardian_center();
-        assert!(layout.guardian_at(layout.point(center)));
-        assert!(!layout.guardian_at(layout.point(center + GUARDIAN_RADII)));
-    }
-
-    #[test]
-    fn overlapping_damage_stays_in_one_pocket_and_each_exposed_strip_is_clickable() {
-        for size in [
-            vec2(MIN_WIDTH, TABLE_HEIGHT),
-            vec2(1330.0, 662.0),
-            vec2(744.0, 440.0),
-        ] {
-            let layout = BattlefieldLayout::new(Rect::new(0.0, 0.0, size.x, size.y));
-            for cpu in [true, false] {
-                let pocket = layout.rect(layout.damage_center(cpu), DAMAGE_POCKET);
-                for count in 1..=6 {
-                    for index in 0..count {
-                        let card = layout.damage_card(index, cpu);
-                        assert!(card.w > card.h, "damage cards must stay sideways");
-                        let strip = vec2(
-                            card.center().x,
-                            if cpu {
-                                card.bottom() - DAMAGE_STEP * layout.scale * 0.5
-                            } else {
-                                card.top() + DAMAGE_STEP * layout.scale * 0.5
-                            },
-                        );
-                        assert_eq!(layout.damage_at(strip, count, cpu), Some(index));
-                        assert_eq!(layout.damage_at(strip, 0, cpu), None);
-                        assert_eq!(layout.damage_at(strip, count, !cpu), None);
-                        assert!(pocket.contains(card.point()));
-                        assert!(pocket.contains(vec2(card.right(), card.bottom())));
-                        assert!(layout.bounds.contains(card.point()));
-                        assert!(layout.bounds.contains(vec2(card.right(), card.bottom())));
-                        if index + 1 < count {
-                            assert!(card.overlaps(&layout.damage_card(index + 1, cpu)));
-                        }
-                    }
-                    let top = layout.damage_card(count - 1, cpu);
-                    assert_eq!(layout.damage_at(top.center(), count, cpu), Some(count - 1));
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn guardian_accepts_cards_on_both_halves_of_the_complete_circle() {
-        let layout = BattlefieldLayout::new(Rect::new(0.0, 0.0, MIN_WIDTH, TABLE_HEIGHT));
-        let center = layout.guardian_center();
-        for y in [-35.0, 35.0] {
-            assert!(layout.guardian_at(layout.point(center + vec2(0.0, y))));
-        }
-        assert!(!layout.guardian_at(layout.point(center + vec2(0.0, 60.0))));
-    }
-}
+mod tests;

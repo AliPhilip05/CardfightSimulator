@@ -4,6 +4,7 @@
 Uses MediaWiki's filename-hash image paths, as in the user-supplied Kagero URL.
 Install requirements-assets.txt first. All sources and hashes are recorded.
 """
+
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
@@ -22,7 +23,9 @@ def fetch(clan: str) -> dict:
     filename = "Icon_" + clan.replace(" ", "") + ".png"
     digest = hashlib.md5(filename.encode()).hexdigest()
     url = f"https://static.wikia.nocookie.net/cardfight/images/{digest[0]}/{digest[:2]}/{quote(filename)}/revision/latest?format=original"
-    request = Request(url, headers={"User-Agent": "CFVanguardPrototype/0.1 asset-fetch"})
+    request = Request(
+        url, headers={"User-Agent": "CFVanguardPrototype/0.1 asset-fetch"}
+    )
     with urlopen(request, timeout=30) as response:
         data = response.read()
     image = Image.open(io.BytesIO(data))
@@ -31,10 +34,15 @@ def fetch(clan: str) -> dict:
     path = DESTINATION / (clan.lower().replace(" ", "-") + ".png")
     path.write_bytes(data)
     print(f"{clan}: {image.width} x {image.height}", flush=True)
-    return {"clan": clan, "file": str(path.relative_to(ROOT)), "source_url": url,
-            "source_page": "https://cardfight.fandom.com/wiki/File:" + quote(filename),
-            "sha256": hashlib.sha256(data).hexdigest(), "size": list(image.size),
-            "processing": "Original PNG, unchanged."}
+    return {
+        "clan": clan,
+        "file": str(path.relative_to(ROOT)),
+        "source_url": url,
+        "source_page": "https://cardfight.fandom.com/wiki/File:" + quote(filename),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "size": list(image.size),
+        "processing": "Original PNG, unchanged.",
+    }
 
 
 def main() -> None:

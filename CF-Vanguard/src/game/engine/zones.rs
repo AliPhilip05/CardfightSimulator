@@ -19,17 +19,22 @@ pub enum MoveReason {
     Cost,
     Effect,
     EffectBy(bool),
+    Draw,
     Ride,
     Call,
     Battle,
     Guard,
     Check,
     Reposition,
+    LockPlacement,
+    MoveLockedToDeck,
 }
 #[derive(Clone, Debug)]
 pub struct ZoneEvent {
     pub sequence: u64,
     pub turn: u32,
+    pub stage: Option<TurnStage>,
+    pub effect_source: Option<Card>,
     pub cpu: bool,
     pub card: Card,
     pub from: Zone,
@@ -72,7 +77,9 @@ impl MatchGame {
                 card.instance_id,
                 Zone::Deck,
                 to,
-                if to == Zone::Trigger {
+                if to == Zone::Hand {
+                    MoveReason::Draw
+                } else if to == Zone::Trigger {
                     MoveReason::Check
                 } else {
                     MoveReason::Effect
@@ -180,7 +187,6 @@ impl MatchGame {
             None
         }
     }
-    #[cfg(test)]
     pub fn zone_events(&self) -> &[ZoneEvent] {
         &self.zone_events
     }
@@ -202,8 +208,13 @@ impl MatchGame {
             return Err("Vanguard movement requires a ride".into());
         }
         if to == Zone::Guardian
-            && (reason != MoveReason::Guard
-                || !matches!(from, Zone::Hand | Zone::Rear(_))
+            && (!(reason == MoveReason::Guard && matches!(from, Zone::Hand | Zone::Rear(_))
+                || reason == MoveReason::Effect
+                    && matches!(from, Zone::Deck | Zone::Soul | Zone::Hand | Zone::Drop))
+                || from == Zone::Hand
+                    && self
+                        .card_in_zone(cpu, id, from)
+                        .is_none_or(|c| !self.guard_hand_allowed(cpu, c))
                 || self
                     .pending_attack
                     .as_ref()
@@ -233,12 +244,9 @@ impl MatchGame {
             return Err("Vanguard placement requires a legal ride".into());
         }
         if let Zone::Rear(i) = from {
-            if owner
-                .rear
-                .get(i)
-                .and_then(Option::as_ref)
-                .is_none_or(|u| u.locked)
-            {
+            if owner.rear.get(i).and_then(Option::as_ref).is_none_or(|u| {
+                u.locked && !(reason == MoveReason::MoveLockedToDeck && to == Zone::Deck)
+            }) {
                 return Err("Locked or absent source".into());
             }
         }
@@ -271,11 +279,14 @@ impl MatchGame {
                 .or(last_known_abilities),
             _ => last_known_abilities,
         };
-        let last_known_unit = match from {
+        let mut last_known_unit = match from {
             Zone::Vanguard => owner.vanguard.clone(),
             Zone::Rear(i) => owner.rear[i].clone(),
             _ => None,
         };
+        if let Some(unit) = last_known_unit.as_mut() {
+            unit.card = self.effective_card(cpu, &unit.card);
+        }
         let owner = if cpu { &mut self.cpu } else { &mut self.player };
         let mut card = if from == Zone::Guardian {
             let a = self.pending_attack.as_mut().unwrap();
@@ -284,6 +295,7 @@ impl MatchGame {
                 .iter()
                 .position(|c| c.instance_id == id)
                 .unwrap();
+            a.guardian_shields.remove(&id);
             a.guardians.remove(i)
         } else {
             match from {
@@ -318,6 +330,7 @@ impl MatchGame {
         if !reposition {
             card.zone_object_id = crate::game::card::next_card_id();
         }
+        card.bind_face_up = true;
         card.bound_by = if to == Zone::Bind {
             self.pending_ability.as_ref().and_then(|p| p.source_object)
         } else {
@@ -331,7 +344,13 @@ impl MatchGame {
                 owner.rear[i] = Some(if reposition {
                     last_known_unit.as_ref().unwrap().clone()
                 } else {
-                    Unit::new(card.clone())
+                    {
+                        let mut unit = Unit::new(card.clone());
+                        if reason == MoveReason::LockPlacement {
+                            unit.locked = true;
+                        }
+                        unit
+                    }
                 })
             }
             Zone::Damage => owner.damage.push(DamageCard {
@@ -353,13 +372,23 @@ impl MatchGame {
                 .unwrap()
                 .guardians
                 .push(card.clone());
+            self.assign_new_guardian(card.instance_id);
         }
         self.next_zone_event += 1;
         self.zone_events.push(ZoneEvent {
             sequence: self.next_zone_event,
             turn: self.turn,
+            stage: self.stage(),
+            effect_source: self.pending_ability.as_ref().map(|p| p.source_card.clone()),
             cpu,
-            card: card.clone(),
+            card: {
+                let mut snapshot = last_known_unit
+                    .as_ref()
+                    .map_or_else(|| card.clone(), |u| u.card.clone());
+                snapshot.zone_object_id = card.zone_object_id;
+                snapshot.bound_by = card.bound_by;
+                snapshot
+            },
             from,
             to,
             reason,
@@ -400,6 +429,27 @@ impl MatchGame {
                 parent.source_lost = true;
             }
             parent.soul_index = if to == Zone::Soul { Some(0) } else { None };
+        }
+        for queued in &mut self.ability_queue {
+            if from == Zone::Trigger && to == Zone::Hand && reason == MoveReason::Check {
+                if let Some(event) = queued
+                    .event
+                    .as_mut()
+                    .filter(|e| e.cpu == cpu && e.card.instance_id == id && e.zone == Zone::Trigger)
+                {
+                    event.zone = Zone::Hand;
+                    event.card = card.clone();
+                }
+            }
+            if queued.cpu == cpu && queued.source_card.instance_id == id {
+                if reposition {
+                    if let Zone::Rear(i) = to {
+                        queued.source = AttackUnit::Rear(i);
+                    }
+                } else {
+                    queued.source_lost = true;
+                }
+            }
         }
         let event = self.zone_events.last().unwrap().clone();
         self.queue_zone_event(&event);

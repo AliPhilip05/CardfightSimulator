@@ -217,7 +217,7 @@ fn to_unit(card: &Value, clan: &'static str) -> Card {
     let text = card["text"].as_str().unwrap_or("");
     result.limit_break = text.contains("Limit-Break");
     result.break_ride = result.grade == 3 && result.limit_break && text.contains("rides this unit");
-    result
+    result.with_catalog_traits()
 }
 
 fn to_trigger(card: &Value, clan: &'static str, kind: Trigger) -> Card {

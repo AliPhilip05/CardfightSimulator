@@ -1,0 +1,13 @@
+{
+  "recorded": "2026-12-02",
+  "source": "Native debug animation review, production game engine and renderers",
+  "runtime_footage_embedded": false,
+  "dimensions": [
+    1280,
+    800
+  ],
+  "fps": 30,
+  "sha256": "326ee06b7f48fd8b708fc3dc6d02f9c44e153cb77382e3968943f975f30eb146",
+  "images": "Collected official card and fighter artwork; sourced battle circle; no AI-created images",
+  "scenes_file": "gameplay-animations-preview.scenes.json"
+}

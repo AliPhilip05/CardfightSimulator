@@ -94,9 +94,12 @@ def included_product(product_name: str) -> bool:
     kind, number_text = match.groups()
     number = int(number_text)
     return (
-        kind == "BT" and 1 <= number <= 15
-        or kind == "EB" and 1 <= number <= 10
-        or kind == "TD" and 1 <= number <= 13
+        kind == "BT"
+        and 1 <= number <= 15
+        or kind == "EB"
+        and 1 <= number <= 10
+        or kind == "TD"
+        and 1 <= number <= 13
     )
 
 
@@ -140,7 +143,10 @@ def download_and_optimize(card: dict) -> tuple[str, str | None]:
 
     destination = ASSET_DIR / image_filename(card)
     if destination.exists() and destination.stat().st_size > 0:
-        return str(card.get("card_number", "unknown")), destination.relative_to(ROOT).as_posix()
+        return (
+            str(card.get("card_number", "unknown")),
+            destination.relative_to(ROOT).as_posix(),
+        )
 
     image_bytes = read_url(image_url(picture))
     ASSET_DIR.mkdir(parents=True, exist_ok=True)
@@ -162,7 +168,10 @@ def download_and_optimize(card: dict) -> tuple[str, str | None]:
     except Exception as error:
         destination.unlink(missing_ok=True)
         raise RuntimeError(f"Image conversion failed for {picture}: {error}") from error
-    return str(card.get("card_number", "unknown")), destination.relative_to(ROOT).as_posix()
+    return (
+        str(card.get("card_number", "unknown")),
+        destination.relative_to(ROOT).as_posix(),
+    )
 
 
 def write_metadata(products: list[dict], cards: list[dict]) -> None:
@@ -193,10 +202,16 @@ def write_metadata(products: list[dict], cards: list[dict]) -> None:
             )
         }
         record["product"] = product_names.get(str(card.get("expansion", "")), "")
-        record["source_url"] = SOURCE_CARD_LIST + "?cardno=" + quote(
-            str(card.get("card_number", "")), safe=""
+        record["source_url"] = (
+            SOURCE_CARD_LIST
+            + "?cardno="
+            + quote(str(card.get("card_number", "")), safe="")
         )
-        record["image_file"] = f"assets/card_images/{image_filename(card)}" if card.get("picture") else None
+        record["image_file"] = (
+            f"assets/card_images/{image_filename(card)}"
+            if card.get("picture")
+            else None
+        )
         records.append(record)
 
     DATABASE_PATH.write_text(
@@ -244,7 +259,9 @@ def main() -> int:
                 all_cards[number] = card
         print(f"  {product['name']}: {len(product_cards)} entries")
 
-    cards = sorted(all_cards.values(), key=lambda card: str(card.get("card_number", "")))
+    cards = sorted(
+        all_cards.values(), key=lambda card: str(card.get("card_number", ""))
+    )
     write_metadata(products, cards)
     print(f"Saved metadata for {len(cards)} distinct card numbers.")
 

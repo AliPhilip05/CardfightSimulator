@@ -192,7 +192,7 @@ impl AbilityMenu {
             self.page += 1;
         }
         draw_text(
-            &format!("{} / {}", self.page + 1, pages),
+            format!("{} / {}", self.page + 1, pages),
             rect.x + 140.0,
             by + 19.0,
             14.0,

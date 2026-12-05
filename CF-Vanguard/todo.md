@@ -23,6 +23,6 @@ When implementing, test a rear-guard hit/miss, Vanguard single/Twin Drive, damag
 
 ## Printed ability coverage
 
-The shared rewrite recognizes 1,602 of 2,059 distinct-name skills (2,014 of 2,635 across all printings). Five inline rule-type references and one malformed split grant were removed from the earlier 2,065 count. No per-card ability overrides are used. See [the ability guide](docs/card-effects.md) and [the complete printing audit](docs/card-effect-coverage.json).
+The shared compiler and runtime support all 2,057 distinct-name skills (2,633 skills across all 2,083 printings), with zero disabled entries. The corrected total excludes five inline references and three malformed grant headers from the earlier 2,065. No hand-authored per-card ability overrides are used. See [the ability guide](docs/card-effects.md) and [the complete printing audit](docs/card-effect-coverage.json).
 
-457 distinct-name skills remain disabled. Remaining shared mechanics include non-field AUTO listeners, additional event and dependent-selection forms, unlock/relock, temporary ride restoration, guardian manipulation, extra clans and the unsupported cost/condition/action grammar recorded in the audit. A recognized clause must never enable an otherwise unsupported skill. All-card support remains unfinished.
+The final card-mechanic pass adds bind groups and hidden hand binds, deferred returns, guardian manipulation, temporary ride restoration, name declarations, live ability loss, permanent grants and remaining payment/event/action forms. Future unrecognized clauses must continue to fail closed. General simultaneous ability ordering remains queue-based.

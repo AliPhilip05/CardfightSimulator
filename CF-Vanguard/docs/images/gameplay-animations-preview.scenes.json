@@ -1,0 +1,57 @@
+[
+  {
+    "first_frame": 0,
+    "scene": "break-ride",
+    "seconds": 2.1
+  },
+  {
+    "first_frame": 63,
+    "scene": "call",
+    "seconds": 1.0
+  },
+  {
+    "first_frame": 93,
+    "scene": "attack",
+    "seconds": 0.9
+  },
+  {
+    "first_frame": 120,
+    "scene": "guard",
+    "seconds": 0.9
+  },
+  {
+    "first_frame": 147,
+    "scene": "hit",
+    "seconds": 1.1
+  },
+  {
+    "first_frame": 180,
+    "scene": "lock",
+    "seconds": 0.9
+  },
+  {
+    "first_frame": 207,
+    "scene": "unlock",
+    "seconds": 0.9
+  },
+  {
+    "first_frame": 234,
+    "scene": "retire",
+    "seconds": 0.9
+  },
+  {
+    "first_frame": 261,
+    "scene": "limit-break",
+    "seconds": 2.0
+  },
+  {
+    "first_frame": 321,
+    "scene": "drive-trigger",
+    "seconds": 2.8
+  },
+  {
+    "first_frame": 405,
+    "scene": "damage-trigger",
+    "seconds": 2.8
+  }
+]

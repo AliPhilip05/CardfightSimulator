@@ -7735,13 +7735,15 @@
       "critical": "1",
       "skill_icon": "Twin Drive!!",
       "card_trigger": "-",
-      "text": "[AUTO](VC):At the beginning of your main phase, [Soul-Charge] 1, and this unit gets [Power] +2000 until end of turn.<br>[ACT](VC):[Soul-Blast 8 & Counter-Blast 5] Until end of the game, this unit gets [Critical] +1, and gets <br>[CONT](VC):This unit gets [Power] +1000 for each of your &ltGold Paladin&gt rear-guards<br>.",
+      "text": "[AUTO](VC):At the beginning of your main phase, [Soul-Charge] 1, and this unit gets [Power] +2000 until end of turn.<br>[ACT](VC):[Soul-Blast 8 & Counter-Blast 5] Until end of the game, this unit gets [Critical] +1, and gets \"[CONT](VC):This unit gets [Power] +1000 for each of your &ltGold Paladin&gt rear-guards.\".",
       "flavor": "Wipe that smile off your face. Vendetta Berserk!",
       "illustrator": "タカヤマトシアキ",
       "picture": "bt06/BT06_015EN.png",
       "product": "[BT06]Breaker of Limits",
       "source_url": "https://en.cf-vanguard.com/cardlist/?cardno=BT06%2F015EN",
-      "image_file": "assets/card_images/BT06_015EN.png"
+      "image_file": "assets/card_images/BT06_015EN.png",
+      "text_api_original": "[AUTO](VC):At the beginning of your main phase, [Soul-Charge] 1, and this unit gets [Power] +2000 until end of turn.<br>[ACT](VC):[Soul-Blast 8 & Counter-Blast 5] Until end of the game, this unit gets [Critical] +1, and gets <br>[CONT](VC):This unit gets [Power] +1000 for each of your &ltGold Paladin&gt rear-guards<br>.",
+      "text_verified_from": "assets/card_images/BT06_015EN.png"
     },
     {
       "card_number": "BT06/016EN",
@@ -8218,13 +8220,15 @@
       "critical": "1",
       "skill_icon": "Twin Drive!!",
       "card_trigger": "-",
-      "text": "[AUTO](VC):At the beginning of your main phase, [Soul-Charge] 1, and this unit gets [Power] +2000 until end of turn.<br>[ACT](VC):[Soul-Blast 8 & Counter-Blast 5] This unit gets <br>[AUTO](VC):When your &ltNarukami&gt attacks, put the top card of your deck into your drop zone. If a &ltNarukami&gt is put into your drop zone this way, the attacking unit gets [Power] +3000/[Critical] +1 until end of that battle<br> until end of turn.",
+      "text": "[AUTO](VC):At the beginning of your main phase, [Soul-Charge] 1, and this unit gets [Power] +2000 until end of turn.<br>[ACT](VC):[Soul-Blast 8 & Counter-Blast 5] This unit gets \"[AUTO](VC):When your &ltNarukami&gt attacks, put the top card of your deck into your drop zone. If a &ltNarukami&gt is put into your drop zone this way, the attacking unit gets [Power] +3000/[Critical] +1 until end of that battle.\" until end of turn.",
       "flavor": "Hold high the sword of lightning! Destiny is with us!",
       "illustrator": "NAKAGAWA",
       "picture": "bt06/BT06_036EN.png",
       "product": "[BT06]Breaker of Limits",
       "source_url": "https://en.cf-vanguard.com/cardlist/?cardno=BT06%2F036EN",
-      "image_file": "assets/card_images/BT06_036EN.png"
+      "image_file": "assets/card_images/BT06_036EN.png",
+      "text_api_original": "[AUTO](VC):At the beginning of your main phase, [Soul-Charge] 1, and this unit gets [Power] +2000 until end of turn.<br>[ACT](VC):[Soul-Blast 8 & Counter-Blast 5] This unit gets <br>[AUTO](VC):When your &ltNarukami&gt attacks, put the top card of your deck into your drop zone. If a &ltNarukami&gt is put into your drop zone this way, the attacking unit gets [Power] +3000/[Critical] +1 until end of that battle<br> until end of turn.",
+      "text_verified_from": "assets/card_images/BT06_036EN.png"
     },
     {
       "card_number": "BT06/037EN",
@@ -23352,13 +23356,15 @@
       "critical": "1",
       "skill_icon": "Twin Drive!!",
       "card_trigger": "-",
-      "text": "[AUTO](VC)[Limit-Break 4](This ability is active if you have four or more damage):[Counter-Blast 2 & Bind one card face up from the top of your deck]When this unit attacks a vanguard, you may pay the cost. If you do, choose up to one of your opponent's rear-guards in the front row, retire it, and during your turn, this unit gets [Power] +2000 for each &ltNarukami&gt in your bind zone.<br>[CONT](VC):If you have a card named \"Sealed Demon Dragon, Dungaree\" in your soul, this unit gets [Power] +2000.<br>[CONT](VC/RC):Lord (If you have a unit without a same clan as this unit, this unit cannot attack)",
+      "text": "[AUTO](VC)[Limit-Break 4](This ability is active if you have four or more damage):[Counter-Blast 2 & Bind one card face up from the top of your deck]When this unit attacks a vanguard, you may pay the cost. If you do, choose up to one of your opponent's rear-guards in the front row, retire it, and this unit gets [Power] +2000 for each &ltNarukami&gt in your bind zone until end of turn.<br>[CONT](VC):If you have a card named \"Sealed Demon Dragon, Dungaree\" in your soul, this unit gets [Power] +2000.<br>[CONT](VC/RC):Lord (If you have a unit without a same clan as this unit, this unit cannot attack)",
       "flavor": "My body feels light...... Shall I proceed to conquer the skies.",
       "illustrator": "タカヤマトシアキ",
       "picture": "bt12/BT12_004EN.jpg",
       "product": "[BT12]Binding Force of the Black Rings",
       "source_url": "https://en.cf-vanguard.com/cardlist/?cardno=BT12%2F004EN",
-      "image_file": "assets/card_images/BT12_004EN.png"
+      "image_file": "assets/card_images/BT12_004EN.png",
+      "text_api_original": "[AUTO](VC)[Limit-Break 4](This ability is active if you have four or more damage):[Counter-Blast 2 & Bind one card face up from the top of your deck]When this unit attacks a vanguard, you may pay the cost. If you do, choose up to one of your opponent's rear-guards in the front row, retire it, and during your turn, this unit gets [Power] +2000 for each &ltNarukami&gt in your bind zone.<br>[CONT](VC):If you have a card named \"Sealed Demon Dragon, Dungaree\" in your soul, this unit gets [Power] +2000.<br>[CONT](VC/RC):Lord (If you have a unit without a same clan as this unit, this unit cannot attack)",
+      "text_verified_from": "assets/card_images/BT12_004EN.png"
     },
     {
       "card_number": "BT12/005EN",
@@ -25698,13 +25704,15 @@
       "critical": "1",
       "skill_icon": "Twin Drive!!",
       "card_trigger": "-",
-      "text": "[AUTO](VC)[Limit-Break 4](This ability is active if you have four or more damage):[Counter-Blast 2 & Bind one card face up from the top of your deck]When this unit attacks a vanguard, you may pay the cost. If you do, choose up to one of your opponent's rear-guards in the front row, retire it, and during your turn, this unit gets [Power] +2000 for each &ltNarukami&gt in your bind zone.<br>[CONT](VC):If you have a card named \"Sealed Demon Dragon, Dungaree\" in your soul, this unit gets [Power] +2000.<br>[CONT](VC/RC):Lord (If you have a unit without a same clan as this unit, this unit cannot attack)",
+      "text": "[AUTO](VC)[Limit-Break 4](This ability is active if you have four or more damage):[Counter-Blast 2 & Bind one card face up from the top of your deck]When this unit attacks a vanguard, you may pay the cost. If you do, choose up to one of your opponent's rear-guards in the front row, retire it, and this unit gets [Power] +2000 for each &ltNarukami&gt in your bind zone until end of turn.<br>[CONT](VC):If you have a card named \"Sealed Demon Dragon, Dungaree\" in your soul, this unit gets [Power] +2000.<br>[CONT](VC/RC):Lord (If you have a unit without a same clan as this unit, this unit cannot attack)",
       "flavor": "I'm on top form today ……let's finish this in an instant.",
       "illustrator": "タカヤマトシアキ",
       "picture": "bt12/BT12_S04EN.jpg",
       "product": "[BT12]Binding Force of the Black Rings",
       "source_url": "https://en.cf-vanguard.com/cardlist/?cardno=BT12%2FS04EN",
-      "image_file": "assets/card_images/BT12_S04EN.png"
+      "image_file": "assets/card_images/BT12_S04EN.png",
+      "text_api_original": "[AUTO](VC)[Limit-Break 4](This ability is active if you have four or more damage):[Counter-Blast 2 & Bind one card face up from the top of your deck]When this unit attacks a vanguard, you may pay the cost. If you do, choose up to one of your opponent's rear-guards in the front row, retire it, and during your turn, this unit gets [Power] +2000 for each &ltNarukami&gt in your bind zone.<br>[CONT](VC):If you have a card named \"Sealed Demon Dragon, Dungaree\" in your soul, this unit gets [Power] +2000.<br>[CONT](VC/RC):Lord (If you have a unit without a same clan as this unit, this unit cannot attack)",
+      "text_verified_from": "assets/card_images/BT12_S04EN.png"
     },
     {
       "card_number": "BT12/S05EN",
@@ -29148,13 +29156,15 @@
       "critical": "1",
       "skill_icon": "Intercept",
       "card_trigger": "-",
-      "text": "[AUTO](RC)：When this unit attackｓ, if you have a vanguard with \"Regalia\" in its card name, this unit gets [Power] ?3000 until end of that battle.",
+      "text": "[AUTO](RC)：When this unit attackｓ, if you have a vanguard with \"Regalia\" in its card name, this unit gets [Power] +3000 until end of that battle.",
       "flavor": "If she bears a great burden, I shall become her supporting tree.",
       "illustrator": "碧風羽",
       "picture": "bt14/BT14_028EN.jpg",
       "product": "[BT14]Brilliant Strike",
       "source_url": "https://en.cf-vanguard.com/cardlist/?cardno=BT14%2F028EN",
-      "image_file": "assets/card_images/BT14_028EN.png"
+      "image_file": "assets/card_images/BT14_028EN.png",
+      "text_api_original": "[AUTO](RC)：When this unit attackｓ, if you have a vanguard with \"Regalia\" in its card name, this unit gets [Power] ?3000 until end of that battle.",
+      "text_verified_from": "assets/card_images/BT14_028EN.png"
     },
     {
       "card_number": "BT14/029EN",
@@ -29401,13 +29411,15 @@
       "critical": "1",
       "skill_icon": "Boost",
       "card_trigger": "-",
-      "text": "[AUTO]:Forerunner (When a unit of the same clan rides this unit, you may call this unit to (RC))<br>[ACT](RC):[Put this unit into your soul] Choose you vanguard with \"Eradicator\" in its card name, and until end of turn, this unit gets \"[AUTO](VC):When your opponent's rear-guard is put into the drop zone due to an effect from one of your cards, this unit gets [Power] +3000 until end of turn.\".",
+      "text": "[AUTO]:Forerunner (When a unit of the same clan rides this unit, you may call this unit to (RC))<br>[ACT](RC):[Put this unit into your soul] Choose your vanguard with \"Eradicator\" in its card name, and until end of turn, that unit gets \"[AUTO](VC):When your opponent's rear-guard is put into the drop zone due to an effect from one of your cards, this unit gets [Power] +3000 until end of turn.\".",
       "flavor": "With the Universe Ring, or the Fire-tipped Spear, I will defeat you in any way you like!",
       "illustrator": "かわすみ",
       "picture": "bt14/BT14_039EN.jpg",
       "product": "[BT14]Brilliant Strike",
       "source_url": "https://en.cf-vanguard.com/cardlist/?cardno=BT14%2F039EN",
-      "image_file": "assets/card_images/BT14_039EN.png"
+      "image_file": "assets/card_images/BT14_039EN.png",
+      "text_api_original": "[AUTO]:Forerunner (When a unit of the same clan rides this unit, you may call this unit to (RC))<br>[ACT](RC):[Put this unit into your soul] Choose you vanguard with \"Eradicator\" in its card name, and until end of turn, this unit gets \"[AUTO](VC):When your opponent's rear-guard is put into the drop zone due to an effect from one of your cards, this unit gets [Power] +3000 until end of turn.\".",
+      "text_verified_from": "assets/card_images/BT14_039EN.png"
     },
     {
       "card_number": "BT14/040EN",
@@ -39383,13 +39395,15 @@
       "critical": "1",
       "skill_icon": "Twin Drive!!",
       "card_trigger": "-",
-      "text": "[ACT][Limit-Break 4](This ability is active if you have four or more damage):[Counter-Blast 1 & Choose a card named \"Battle Sister, Monaka\" from your hand, and discard it] Look at five cards from the top of your deck, search for two cards from among them, put them into your hand, and put the rest on the bottom of your deck in any order.<br>[ACT](VC):[Counter-Blast 2]-card with \"Battle Sister\" in its card name] This unit gets [Power] +5000 until end of turn.<br>[CONT](VC/RC):Lord (If you have a unit without a same clan as this unit, this unit cannot attack)",
+      "text": "[ACT](VC)[Limit-Break 4](This ability is active if you have four or more damage):[Counter-Blast 1 & Choose a card named \"Battle Sister, Monaka\" from your hand, and discard it] Look at five cards from the top of your deck, search for two cards from among them, put them into your hand, and put the rest on the bottom of your deck in any order.<br>[ACT](VC):[Counter-Blast 2]-card with \"Battle Sister\" in its card name] This unit gets [Power] +5000 until end of turn.<br>[CONT](VC/RC):Lord (If you have a unit without a same clan as this unit, this unit cannot attack)",
       "flavor": "Reading the heavens, understanding the earth, slashing the enemy…… behold, Divine Aura Release!",
       "illustrator": "おにねこ",
       "picture": "eb07/EB07_003EN.jpg",
       "product": "[EB07]Mystical Magus",
       "source_url": "https://en.cf-vanguard.com/cardlist/?cardno=EB07%2F003EN",
-      "image_file": "assets/card_images/EB07_003EN.png"
+      "image_file": "assets/card_images/EB07_003EN.png",
+      "text_api_original": "[ACT][Limit-Break 4](This ability is active if you have four or more damage):[Counter-Blast 1 & Choose a card named \"Battle Sister, Monaka\" from your hand, and discard it] Look at five cards from the top of your deck, search for two cards from among them, put them into your hand, and put the rest on the bottom of your deck in any order.<br>[ACT](VC):[Counter-Blast 2]-card with \"Battle Sister\" in its card name] This unit gets [Power] +5000 until end of turn.<br>[CONT](VC/RC):Lord (If you have a unit without a same clan as this unit, this unit cannot attack)",
+      "text_verified_from": "assets/card_images/EB07_003EN.png"
     },
     {
       "card_number": "EB07/004EN",
@@ -40188,13 +40202,15 @@
       "critical": "1",
       "skill_icon": "Twin Drive!!",
       "card_trigger": "-",
-      "text": "[ACT][Limit-Break 4](This ability is active if you have four or more damage):[Counter-Blast 1 & Choose a card named \"Battle Sister, Monaka\" from your hand, and discard it] Look at five cards from the top of your deck, search for two cards from among them, put them into your hand, and put the rest on the bottom of your deck in any order.<br>[ACT](VC):[Counter-Blast 2]-card with \"Battle Sister\" in its card name] This unit gets [Power] +5000 until end of turn.<br>[CONT](VC/RC):Lord (If you have a unit without a same clan as this unit, this unit cannot attack)",
+      "text": "[ACT](VC)[Limit-Break 4](This ability is active if you have four or more damage):[Counter-Blast 1 & Choose a card named \"Battle Sister, Monaka\" from your hand, and discard it] Look at five cards from the top of your deck, search for two cards from among them, put them into your hand, and put the rest on the bottom of your deck in any order.<br>[ACT](VC):[Counter-Blast 2]-card with \"Battle Sister\" in its card name] This unit gets [Power] +5000 until end of turn.<br>[CONT](VC/RC):Lord (If you have a unit without a same clan as this unit, this unit cannot attack)",
       "flavor": "The lake's surface, ripples the reflection of the moon…… Monaka, heading out!",
       "illustrator": "おにねこ",
       "picture": "eb07/EB07_S03EN.jpg",
       "product": "[EB07]Mystical Magus",
       "source_url": "https://en.cf-vanguard.com/cardlist/?cardno=EB07%2FS03EN",
-      "image_file": "assets/card_images/EB07_S03EN.png"
+      "image_file": "assets/card_images/EB07_S03EN.png",
+      "text_api_original": "[ACT][Limit-Break 4](This ability is active if you have four or more damage):[Counter-Blast 1 & Choose a card named \"Battle Sister, Monaka\" from your hand, and discard it] Look at five cards from the top of your deck, search for two cards from among them, put them into your hand, and put the rest on the bottom of your deck in any order.<br>[ACT](VC):[Counter-Blast 2]-card with \"Battle Sister\" in its card name] This unit gets [Power] +5000 until end of turn.<br>[CONT](VC/RC):Lord (If you have a unit without a same clan as this unit, this unit cannot attack)",
+      "text_verified_from": "assets/card_images/EB07_S03EN.png"
     },
     {
       "card_number": "EB07/S04EN",
@@ -40832,13 +40848,15 @@
       "critical": "1",
       "skill_icon": "Boost",
       "card_trigger": "-",
-      "text": "[AUTO](RC): When this unit boosts a unit with \"Blau\" in its card name, you may pay the cost. If you do, the boosted([Boost]) unit gets [Power] +6000 until end of that battle.",
+      "text": "[AUTO](RC):[Counter-Blast 1] When this unit boosts a unit with \"Blau\" in its card name, you may pay the cost. If you do, the boosted([Boost]) unit gets [Power] +6000 until end of that battle.",
       "flavor": "Silence. You're going to get a beating from the lightweight class.",
       "illustrator": "パトリシア",
       "picture": "eb08/EB08_027EN.jpg",
       "product": "[EB08]Champions of the Cosmos",
       "source_url": "https://en.cf-vanguard.com/cardlist/?cardno=EB08%2F027EN",
-      "image_file": "assets/card_images/EB08_027EN.png"
+      "image_file": "assets/card_images/EB08_027EN.png",
+      "text_api_original": "[AUTO](RC): When this unit boosts a unit with \"Blau\" in its card name, you may pay the cost. If you do, the boosted([Boost]) unit gets [Power] +6000 until end of that battle.",
+      "text_verified_from": "assets/card_images/EB08_027EN.png"
     },
     {
       "card_number": "EB08/028EN",
@@ -43782,7 +43800,9 @@
       "picture": "td02/TD02_001EN.png",
       "product": "[TD02]Dragonic Overlord",
       "source_url": "https://en.cf-vanguard.com/cardlist/?cardno=TD02%2F001EN",
-      "image_file": "assets/card_images/TD02_001EN.png"
+      "image_file": "assets/card_images/TD02_001EN.png",
+      "text_api_original": "[CONT](VC/RC):If you do not have a &lt;&lt;Kagero&gt;&gt; vanguard or rear-guard, this unit gets [Power] -2000.<br>[ACT](VC/RC):[Counter-Blast 3] Until end of turn, this unit gets [Power] +5000, gets \"Own(VC/RC):When this unit's attack hits an opponent's rear-guard, [Stand] this unit\", and loses \"Twin Drive!!\".",
+      "text_verified_from": "assets/card_images/TD02_001EN.png"
     },
     {
       "card_number": "TD02/002EN",
@@ -46076,13 +46096,15 @@
       "critical": "1",
       "skill_icon": "Twin Drive!!",
       "card_trigger": "-",
-      "text": "[AUTO][Limit-Break 4](This ability is active if you have four or more damage):When a &ltGold Paladin&gt rides this unit, choose your vanguard, and that unit gets [Power] +10000 until end of turn, and choose up to three of your &ltGold Paladin&gt rear-guards, and those units get [Power] +5000 until end of turn.<br>[AUTO](VC):When this unit attacks a vanguard, this unit gets [Power] +2000 until end of that battle.<br>[ACT](VC/RC):Lord (If you have a unit without a same clan as this unit, this unit cannot attack)",
+      "text": "[AUTO][Limit-Break 4](This ability is active if you have four or more damage):When a &ltGold Paladin&gt rides this unit, choose your vanguard, and that unit gets [Power] +10000 until end of turn, and choose up to three of your &ltGold Paladin&gt rear-guards, and those units get [Power] +5000 until end of turn.<br>[AUTO](VC):When this unit attacks a vanguard, this unit gets [Power] +2000 until end of that battle.<br>[CONT](VC/RC):Lord (If you have a unit without a same clan as this unit, this unit cannot attack)",
       "flavor": "That courage shall be passed on to the new generation.",
       "illustrator": "萩谷薫",
       "picture": "td08/TD08_001EN.jpg",
       "product": "[TD08]Liberator of the Sanctuary",
       "source_url": "https://en.cf-vanguard.com/cardlist/?cardno=TD08%2F001EN",
-      "image_file": "assets/card_images/TD08_001EN.png"
+      "image_file": "assets/card_images/TD08_001EN.png",
+      "text_api_original": "[AUTO][Limit-Break 4](This ability is active if you have four or more damage):When a &ltGold Paladin&gt rides this unit, choose your vanguard, and that unit gets [Power] +10000 until end of turn, and choose up to three of your &ltGold Paladin&gt rear-guards, and those units get [Power] +5000 until end of turn.<br>[AUTO](VC):When this unit attacks a vanguard, this unit gets [Power] +2000 until end of that battle.<br>[ACT](VC/RC):Lord (If you have a unit without a same clan as this unit, this unit cannot attack)",
+      "text_verified_from": "assets/card_images/TD08_001EN.png"
     },
     {
       "card_number": "TD08/002EN",

@@ -25,6 +25,9 @@ impl MatchGame {
         {
             return None;
         }
+        if zone == CardZone::Bind && !card.bind_face_up {
+            return None;
+        }
         let mut ability = self.effects.for_definition(&card).get(index)?.clone();
         let expected = match zone {
             CardZone::Hand => AbilityZone::Hand,
@@ -45,7 +48,24 @@ impl MatchGame {
         let mut costs = Vec::new();
         for cost in ability.costs {
             match cost {
+                Cost::RevealSourceDeck(bottom) if zone == CardZone::Hand => {
+                    costs.push(Cost::RevealMove(CardMove {
+                        opponent: false,
+                        from: CardZone::Hand,
+                        to: CardZone::Deck,
+                        bottom,
+                        face_up: None,
+                        filter: filter.clone(),
+                        shuffle: false,
+                    }))
+                }
+                Cost::RevealSourceDeck(_) => return None,
+                Cost::RevealSource if zone == CardZone::Hand => {
+                    costs.push(Cost::RevealHand(filter.clone()))
+                }
+                Cost::RevealSource => return None,
                 Cost::MoveSource(to) if to != zone => costs.push(Cost::MoveCard(CardMove {
+                    opponent: false,
                     bottom: false,
                     face_up: None,
                     from: zone,
@@ -91,9 +111,11 @@ impl MatchGame {
                         AttackUnit::Vanguard,
                         &ability,
                         true,
-                        &card,
-                        &used,
-                        None,
+                        AbilitySource {
+                            card: &card,
+                            used_abilities: &used,
+                            object: None,
+                        },
                     )
                     .err()
                 };

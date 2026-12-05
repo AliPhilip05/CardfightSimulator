@@ -322,7 +322,7 @@ impl EditedDeck {
     }
 
     fn from_saved_json(json: &str, records: &[Value]) -> Result<Self, String> {
-        let numbers: Vec<String> = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        let numbers: Vec<String> = serde_json::from_str(json).map_err(|e| e.to_string())?;
         let cards: Option<Vec<_>> = numbers
             .iter()
             .map(|n| records.iter().position(|r| field(r, "card_number") == n))
